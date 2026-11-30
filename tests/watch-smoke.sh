@@ -307,6 +307,39 @@ contains "bad regex is skipped, the good line still applies" "$OUT" "- fileless-
 contains "  ...and the bad one is reported" "$(cat "$T/err")" "bad pattern ignored"
 expect "  ...exit 0" "$RC" 0
 
+echo "== tetragon-notify.py: microphone and screen-recorder"
+cat > "$T/rec-events" <<'EOF'
+{"process_kprobe":{"policy_name":"microphone","function_name":"snd_pcm_capture_open","message":"Microphone opened","process":{"binary":"/usr/bin/pipewire","pid":5209,"uid":4000000000},"args":[{"file_arg":{"path":"/dev/snd/pcmC1D0c"}}]}}
+{"process_kprobe":{"policy_name":"screen-recorder","function_name":"security_file_open","message":"GNOME screen recorder service started","process":{"binary":"/usr/bin/gjs","pid":9,"uid":1000},"parent":{"binary":"/usr/bin/dbus-daemon"},"args":[{"file_arg":{"path":"/usr/share/gnome-shell/org.gnome.Shell.Screencast"}}]}}
+EOF
+OUT=$(tetra --print --ignore "$T/missing.conf" < "$T/rec-events" 2>/dev/null)
+contains "microphone event is summarised with its device" "$OUT" "  microphone snd_pcm_capture_open /usr/bin/pipewire /dev/snd/pcmC1D0c"
+expect "  ...and --print does not ask PipeWire (no apps=)" "$(grep -c 'apps=' <<<"$OUT")" 0
+contains "screen-recorder event is summarised" "$OUT" "  screen-recorder security_file_open /usr/bin/gjs /usr/share/gnome-shell/org.gnome.Shell.Screencast <- /usr/bin/dbus-daemon"
+# Notifying for real: uid 4000000000 has no user, so PipeWire cannot be asked, and the body says so
+: > "$T/notify.log"
+NOTIFY_LOG="$T/notify.log" tetra --ignore "$T/missing.conf" < "$T/rec-events" 2>/dev/null
+contains "microphone notification says PipeWire could not be asked" "$(cat "$T/notify.log")" "critical|Tetragon: Microphone opened|Could not ask PipeWire which app is recording/"
+contains "screen-recorder notification stays on screen" "$(cat "$T/notify.log")" "critical|Tetragon: GNOME screen recorder service started|"
+# Naming the apps from pw-dump's JSON: the client carries the binary, the stream the name;
+# playback streams and other objects are not recording
+cat > "$T/pwdump.json" <<'EOF'
+[{"id":40,"type":"PipeWire:Interface:Client","info":{"props":{"application.name":"Chromium","application.process.binary":"chrome"}}},
+ {"id":41,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","client.id":40,"node.name":"Chromium input"}}},
+ {"id":42,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":40,"application.name":"Chromium"}}},
+ {"id":43,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","node.name":"pw-record"}}},
+ {"id":44,"type":"PipeWire:Interface:Node","info":null}, 7]
+EOF
+OUT=$(python3 -B -I - "$TETRA" "$T/pwdump.json" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("tn", sys.argv[1])
+tn = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tn)
+print("|".join(tn.recording_apps_from(json.load(open(sys.argv[2])))))
+PY
+)
+expect "recording apps named from pw-dump (input streams only, binary from the client)" "$OUT" "Chromium (chrome)|pw-record"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

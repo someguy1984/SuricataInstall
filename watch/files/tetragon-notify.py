@@ -30,9 +30,16 @@ notification after the burst says which policies they were).
 Tampering with the watchers themselves (ALWAYS below) is not subject to either: a
 different file is a different alert, and a burst of other alerts does not hold it back.
 It has a limit of its own, four times as high, so a reinstall cannot bury the screen.
+
+Microphone opens (the microphone policy) are nearly always PipeWire's, on behalf of an
+app. For those the notifier asks PipeWire, as the user it runs for, which apps are
+recording right now, names them in the notification and adds them to the summary line
+as apps=NAME (BINARY),... so the ignore list can match on them. A different set of apps
+is a different alert. --print does not ask: the answer would describe now, not then.
 """
 import argparse
 import json
+import pwd
 import re
 import subprocess
 import sys
@@ -45,6 +52,41 @@ ALWAYS = {"tetragon-tamper", "stack-tamper"}
 # what a short-lived banner lets you miss (a browser listing the cameras for a page's
 # fingerprinting does this too, about twice in five hours, and is rate-limited by --repeat)
 QUIET = {"tcp-listen"}
+# Opens of the microphone by these are made for an app; PipeWire is asked which (see above)
+SOUND_SERVERS = ("/pipewire", "/wireplumber")
+
+
+def recording_apps_from(objects):
+    """'NAME (BINARY)' for each stream recording through PipeWire, from pw-dump's JSON."""
+    clients = {}
+    for o in objects:
+        if isinstance(o, dict) and o.get("type") == "PipeWire:Interface:Client":
+            clients[o.get("id")] = ((o.get("info") or {}).get("props")) or {}
+    apps = set()
+    for o in objects:
+        if not isinstance(o, dict):
+            continue
+        props = ((o.get("info") or {}).get("props")) or {}
+        if props.get("media.class") != "Stream/Input/Audio":
+            continue
+        client = clients.get(props.get("client.id"), {})
+        name = props.get("application.name") or client.get("application.name") or props.get("node.name") or "?"
+        binary = client.get("application.process.binary") or props.get("application.process.binary")
+        apps.add(" ".join((f"{name} ({binary})" if binary else str(name)).split()))
+    return sorted(apps)
+
+
+def recording_apps(uid):
+    """The apps recording through uid's PipeWire, or None if PipeWire could not be asked."""
+    try:
+        user = pwd.getpwuid(int(uid)).pw_name
+        out = subprocess.run(["timeout", "5", "runuser", "-u", user, "--", "env",
+                              f"XDG_RUNTIME_DIR=/run/user/{int(uid)}", "pw-dump"],
+                             capture_output=True, text=True, timeout=10)
+        objects = json.loads(out.stdout)
+    except Exception:              # no such user, no pw-dump, no session, odd output
+        return None
+    return recording_apps_from(objects) if isinstance(objects, list) else None
 
 
 def detail(args):
@@ -96,7 +138,7 @@ def describe(event):
     if parent.get("binary"):
         body.append(f'started by {parent["binary"]} {" ".join(str(parent.get("arguments", "")).split())}'[:200])
     body.append(f"journalctl -t tetragon-alerts | grep {policy}")
-    return summary, f"Tetragon: {what}", "\n".join(body), policy, binary
+    return summary, f"Tetragon: {what}", "\n".join(body), policy, binary, proc.get("uid")
 
 
 def load_ignores(path):
@@ -142,7 +184,17 @@ def main():
             continue
         if not described:
             continue
-        summary, title, body, policy, binary = described
+        summary, title, body, policy, binary, uid = described
+        if policy == "microphone" and binary.endswith(SOUND_SERVERS) and not args.print:
+            apps = recording_apps(uid)
+            if apps is None:
+                note = "Could not ask PipeWire which app is recording"
+            elif apps:
+                note = "Recording: " + "; ".join(apps)
+            else:
+                note = "No app is recording through PipeWire (a sound card probe, or the recording already ended)"
+            summary += " apps=" + ",".join(apps or [])
+            body = f"{note}\n{body}"
         ignored = any(r.search(summary) for r in ignores)
         if args.print:
             print(("- " if ignored else "  ") + summary, flush=True)
@@ -151,7 +203,8 @@ def main():
             continue
         now = time.monotonic()
         always = policy in ALWAYS
-        key = (policy, summary) if always else (policy, binary)
+        # The microphone's opener is nearly always PipeWire: tell apps apart by the summary
+        key = (policy, summary) if always or policy == "microphone" else (policy, binary)
         if now - last.get(key, -1e9) < args.repeat:
             continue
         for kind in sent:

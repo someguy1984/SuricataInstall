@@ -15,7 +15,8 @@
 #   3. /dev/snd/pcm*  audio playback/capture. Everything should go through
 #                     PipeWire; another program opening ALSA directly bypasses
 #                     it. Note: mic recording *through* PipeWire is not visible
-#                     here, as PipeWire is the one opening the device.
+#                     here, as PipeWire is the one opening the device; the
+#                     microphone policy (microphone.yaml) logs every capture open.
 #   4. /dev/hidraw*   raw HID: security keys (FIDO2) and some vendor devices.
 #                     Can read keystrokes from some keyboards.
 #   5. /dev/uinput    creates virtual keyboards/mice (input injection). Nothing

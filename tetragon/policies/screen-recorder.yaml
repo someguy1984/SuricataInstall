@@ -1,0 +1,48 @@
+# Observe-only: log GNOME Shell's built-in screen recorder service starting.
+#
+# org.gnome.Shell.Screencast is a small gjs program that records the screen to a file
+# (Ctrl+Shift+Alt+R, the record button in the screenshot tool). It is not what browsers or
+# Teams use to share a screen: those go through xdg-desktop-portal-gnome to Mutter's own
+# org.gnome.Mutter.ScreenCast, which this policy does not touch.
+#
+# Stock GNOME starts it at every login (and at the GDM login screen) only to ask whether
+# recording is possible, and while answering that GStreamer scans its plugins and opens every
+# camera (/dev/video*) once. On this machine it is switched off by diverting its D-Bus
+# activation file:
+#
+#     sudo dpkg-divert --rename \
+#         --divert /usr/share/dbus-1/services/org.gnome.Shell.Screencast.service.disabled \
+#         --add /usr/share/dbus-1/services/org.gnome.Shell.Screencast.service
+#     (undo: sudo dpkg-divert --rename --remove /usr/share/dbus-1/services/org.gnome.Shell.Screencast.service)
+#
+# so any event here, at login or in the middle of the day, means something started it some
+# other way. With the service left enabled, expect one event per login from gjs.
+#
+# The service's entry point is opened by whatever starts it (gjs reads it as its main module),
+# so no program is exempt; reading the file by hand (cat, grep) shows up too.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "screen-recorder"
+spec:
+  kprobes:
+  - call: "security_file_open"
+    syscall: false
+    return: true
+    message: "GNOME screen recorder service started"
+    args:
+    - index: 0
+      type: "file"
+    returnArg:
+      index: 0
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "/usr/share/gnome-shell/org.gnome.Shell.Screencast"
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+        rateLimitScope: "process"

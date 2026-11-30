@@ -1,0 +1,38 @@
+# Observe-only: log EVERY time a microphone (any ALSA capture device) is opened, by
+# anything, PipeWire included.
+#
+# device-access.yaml already logs programs that open /dev/snd/pcm* directly, but leaves out
+# PipeWire and WirePlumber, so ordinary recording (Teams, a browser, a voice recorder) is not
+# seen there: the app talks to PipeWire and PipeWire opens the device. This policy closes that
+# gap by hooking snd_pcm_capture_open, the kernel function behind every open of a capture
+# node (/dev/snd/pcmC*D*c) on any sound card, built-in or USB. Playback opens never reach it.
+#
+# PipeWire opens the microphone when the first app starts recording and closes it about 5 s
+# after the last one stops, so one recording session is one event. The notifier
+# (watch/files/tetragon-notify.py) then asks PipeWire which apps are recording and names them
+# in the notification. WirePlumber may open the capture devices briefly when it probes the
+# sound cards at login; those notify with no app named.
+#
+# Not seen: a Bluetooth headset's microphone (it reaches PipeWire through BlueZ, not ALSA) and
+# a device that was already open when Tetragon started (an existing open file is not re-opened).
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "microphone"
+spec:
+  kprobes:
+  - call: "snd_pcm_capture_open" # sound/core/pcm_native.c, in the snd_pcm module
+    syscall: false
+    return: true
+    message: "Microphone opened"
+    args:
+    - index: 1
+      type: "file" # (struct file *) the capture node, e.g. /dev/snd/pcmC1D0c
+    returnArg:
+      index: 0
+      type: "int" # 0 = opened
+    selectors:
+    - matchActions:
+      - action: Post
+        rateLimit: "1m"
+        rateLimitScope: "process"
