@@ -29,6 +29,9 @@ POLICY_SEV = {
     "tcp-listen": "LOW", "log-tamper": "HIGH", "link-sensitive": "HIGH", "fileless-exec": "HIGH",
 }
 KILLERS = {"nginx-exec", "sctp-socket", "web-exec"}
+# A module carrying one of these did not come with the kernel: its load is HIGH, not the MEDIUM of an ordinary one.
+# (Tetragon 1.7.1 never fills in signature_ok on these kernels, so the taint flags are what there is to go by.)
+MODULE_TAINTS = {"TAINT_OUT_OF_TREE_MODULE", "TAINT_UNSIGNED_MODULE", "TAINT_FORCED_MODULE"}
 
 # Routine noise from the system itself (cron and package runs). Never applied to the policies in ALWAYS or to
 # a fileless binary.
@@ -61,7 +64,10 @@ def detail(args):
                 elif "name" in val:
                     val = val["name"]
                 else:
-                    continue
+                    # eBPF and perf arguments: the function a kprobe is put on, a map's or program's name, else its type
+                    val = next((val[k] for k in ("KprobeFunc", "MapName", "ProgName", "MapType", "ProgType") if val.get(k)), None)
+                    if val is None:
+                        continue
             elif key in ("int_arg", "uint_arg", "size_arg", "long_arg") and "label" not in arg:
                 continue  # access masks and the like: no use to a reader
             text = " ".join(str(val).split())
@@ -174,6 +180,17 @@ def _first_path(args):
             if isinstance(val, dict) and isinstance(val.get("path"), str):
                 return val["path"]
     return ""
+
+
+def _module_taints(args):
+    """The taint flags of the module in a do_init_module hit that say it is not the kernel's own, sorted."""
+    found = set()
+    for arg in args or []:
+        mod = arg.get("module_arg") if isinstance(arg, dict) else None
+        tainted = mod.get("tainted") if isinstance(mod, dict) else None
+        if isinstance(tainted, list):
+            found.update(t for t in tainted if isinstance(t, str) and t in MODULE_TAINTS)
+    return sorted(found)
 
 
 def _sock(args):
@@ -312,6 +329,12 @@ class TetragonSource(Source):
         if policy == "env-read" and is_kit_helper(binary, args_text, proc.get("uid"), parent.get("binary", "")):
             return []
         sev = self._policy_specific(policy, sev, binary, path)
+        if policy == "monitor-kernel-modules" and k.get("function_name") == "do_init_module":
+            taints = _module_taints(k.get("args"))
+            if taints:
+                details["tainted"] = taints
+                if ev.sev_rank(sev) < ev.sev_rank("HIGH"):
+                    sev = "HIGH"
         if policy not in ALWAYS and not fileless and any(p.search(summary) for p in self.ignores):
             return []
         dst_ip, dst_port = "", None

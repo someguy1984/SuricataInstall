@@ -25,6 +25,7 @@ spec:
   - call: "security_kernel_module_request"
     # Automatic module loading detection
     syscall: false
+    message: "Kernel asked for a module to be loaded automatically"
     return: true
     args:
     - index: 0
@@ -35,6 +36,7 @@ spec:
   - call: "security_kernel_read_file"
     # Explicit module loading using file descriptor finit_module() to print module full path
     syscall: false
+    message: "Kernel module file read for loading"
     return: true
     args:
     - index: 0
@@ -51,8 +53,11 @@ spec:
         values:
         - "2"  # READING_MODULE
   - call: "do_init_module"
-    # Handles both init_module() and finit_module().
+    # Handles both init_module() and finit_module(). The entry lists the taint flags the module carries:
+    # TAINT_OUT_OF_TREE_MODULE or TAINT_UNSIGNED_MODULE is a module that did not come with the kernel.
+    # (signature_ok is never filled in by Tetragon 1.7.1 on these kernels: go by the taint flags.)
     syscall: false
+    message: "Kernel module loaded"
     args:
     - index: 0
       type: "module"
@@ -60,6 +65,7 @@ spec:
     # Report the module being unloaded. Limitation: some exploits may unlink the module directly
     # from the kernel internal state but not stop it. This hook won't catch it.
     syscall: false
+    message: "Kernel module unloaded"
     args:
     - index: 0
       type: "module"

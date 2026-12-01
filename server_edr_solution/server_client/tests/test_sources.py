@@ -86,6 +86,13 @@ class TestDescribe(unittest.TestCase):
         self.assertEqual(tetragon.detail(args), "file=/etc/shadow 10.0.0.1:5 hello world nm")
         self.assertEqual(tetragon.detail(None), "")
 
+    def test_detail_names_ebpf_and_perf_arguments(self):
+        self.assertEqual(tetragon.detail([{"perf_event_arg": {"KprobeFunc": "__sys_recvmsg", "Type": "8"}}]), "__sys_recvmsg")
+        self.assertEqual(tetragon.detail([{"bpf_map_arg": {"MapType": "BPF_MAP_TYPE_HASH", "KeySize": 4, "MapName": "hidden_ports"}}]), "hidden_ports")
+        self.assertEqual(tetragon.detail([{"bpf_map_arg": {"MapType": "BPF_MAP_TYPE_ARRAY", "KeySize": 4}}]), "BPF_MAP_TYPE_ARRAY")
+        self.assertEqual(tetragon.detail([{"bpf_attr_arg": {"ProgType": "BPF_PROG_TYPE_KPROBE", "InsnCnt": 9, "ProgName": "hide_ss"}}]), "hide_ss")
+        self.assertEqual(tetragon.detail([{"perf_event_arg": {"Type": "PERF_TYPE_SOFTWARE"}}]), "")   # no kprobe: nothing to name
+
 
 class TestTetragonSource(SrcCase):
     def setUp(self):
@@ -118,6 +125,29 @@ class TestTetragonSource(SrcCase):
         self.assertEqual(self.one(kprobe("edr-canary", binary="/usr/libexec/edr/canary", parent="/bin/dash", action="KPROBE_ACTION_SIGKILL"))["sev"], "CRITICAL" if False else "INFO")
         self.assertEqual(self.one(kprobe("privilege-escalation"))["sev"], "HIGH")
         self.assertEqual(self.one(kprobe("something-new", binary="/usr/bin/x", parent="/usr/bin/y"))["sev"], "MEDIUM")
+
+    def test_a_module_that_is_not_the_kernels_own_is_high(self):
+        def load(mod, function="do_init_module"):
+            return self.one(kprobe("monitor-kernel-modules", function=function, binary="/usr/sbin/insmod", parent="/usr/bin/bash",
+                                   uid=0, kargs=[{"module_arg": mod}], message="Kernel module loaded"))
+        e = load({"name": "udp_diag"})
+        self.assertEqual((e["sev"], "tainted" in e["details"]), ("MEDIUM", False))
+        e = load({"name": "vl_stealth", "tainted": ["TAINT_OUT_OF_TREE_MODULE", "TAINT_UNSIGNED_MODULE"]})
+        self.assertEqual((e["kind"], e["sev"]), ("tetragon.monitor-kernel-modules", "HIGH"))
+        self.assertEqual(e["details"]["tainted"], ["TAINT_OUT_OF_TREE_MODULE", "TAINT_UNSIGNED_MODULE"])
+        self.assertEqual(e["details"]["detail"], "vl_stealth")
+        self.assertEqual(load({"name": "livepatch_x", "tainted": ["TAINT_KERNEL_LIVE_PATCH_MODULE"]})["sev"], "MEDIUM")
+        self.assertEqual(load({"name": "x", "tainted": "TAINT_UNSIGNED_MODULE"})["sev"], "MEDIUM")          # not a list: not believed
+        self.assertEqual(load({"name": "x", "tainted": [{"a": 1}, ["TAINT_UNSIGNED_MODULE"], 7]})["sev"], "MEDIUM")   # odd entries never break the line
+        self.assertEqual(load({"name": "vl_stealth", "tainted": ["TAINT_UNSIGNED_MODULE"]}, "free_module")["sev"], "MEDIUM")   # the load is the event
+
+    def test_kernel_tampering_hits_carry_what_was_attached_or_created(self):
+        e = self.one(kprobe("kernel-tampering", function="security_perf_event_alloc", binary="/root/ss_loader", parent="/usr/bin/bash",
+                            uid=0, kargs=[{"perf_event_arg": {"KprobeFunc": "__sys_recvmsg", "Type": "8"}}]))
+        self.assertEqual((e["sev"], e["details"]["detail"]), ("HIGH", "__sys_recvmsg"))
+        e = self.one(kprobe("kernel-tampering", function="security_kernel_read_file", binary="/usr/sbin/insmod", parent="/usr/sbin/cron",
+                            uid=0, kargs=[{"file_arg": {"path": "/root/kernel5x_new/vl_stealth.ko"}}, {"int_arg": 2}]))
+        self.assertEqual((e["sev"], e["details"]["path"]), ("HIGH", "/root/kernel5x_new/vl_stealth.ko"))   # never dropped, cron or not
 
     def test_the_kit_helpers_reading_env_are_dropped_and_forgeries_are_not(self):
         helper = dict(binary="/usr/bin/python3", args="-I /usr/local/lib/edr-agent/edr-inventory", parent="/usr/lib/systemd/systemd", uid=0)
@@ -826,6 +856,30 @@ class TestKernel(SrcCase):
         s = src.KernelSource(self.ctx, self.seen, f, "begin")
         self.addCleanup(s.close)
         self.assertEqual([e["kind"] for e in s.poll(0)], ["edr.bigconn"])
+
+    def test_bpf_probe_write_user_warning_is_high(self):
+        line = "%s[%d] is installing a program with bpf_probe_write_user helper that may corrupt user memory!"
+        e = self.s.to_events("[ 4242.000001] " + line % ("ss_loader", 4711), None)[0]
+        self.assertEqual((e["kind"], e["source"], e["sev"]), ("kernel.bpf_write_user", "kernel", "HIGH"))
+        self.assertEqual((e["details"]["comm"], e["details"]["pid"]), ("ss_loader", 4711))
+        self.assertIn("ss_loader (pid 4711)", e["summary"])
+        self.assertEqual(kernel.parse_bpf_write_line(line % ("a[1] b", 7)), ("a[1] b", 7))             # the last [n] is the tid
+        for bad in ("x " + line % ("ss_loader", 1) + " and more", line % ("a-task-name-too-long", 1), (line % ("ss_loader", 1))[:-20],
+                    "ss_loader[x] is installing a program with bpf_probe_write_user helper that may corrupt user memory!", ""):
+            self.assertIsNone(kernel.parse_bpf_write_line(bad), bad)
+            self.assertEqual(self.s.to_events(bad, None), [])
+
+    def test_tetragons_own_warning_is_dropped_only_for_a_thread_of_its_unit(self):
+        line = "tetragon[%d] is installing a program with bpf_probe_write_user helper that may corrupt user memory!"
+        self.assertEqual(self.s.to_events(line % 900, None)[0]["sev"], "HIGH")                           # no unit to check against
+        self.paths.sys_dir = os.path.join(self.root, "sys")
+        unit = os.path.join(self.root, "sys", "fs", "cgroup", "system.slice", "tetragon.service")
+        os.makedirs(unit)
+        self.write(os.path.join(unit, "cgroup.threads"), "899\n900\n901\n")
+        self.assertEqual(self.s.to_events(line % 900, None), [])
+        self.assertEqual(self.s.to_events(line % 90, None)[0]["sev"], "HIGH")                            # the name alone proves nothing
+        other = self.s.to_events(line.replace("tetragon", "tetragon2") % 900, None)
+        self.assertEqual([e["kind"] for e in other], ["kernel.bpf_write_user"])
 
     def test_journal_records_need_the_kernel_transport(self):
         class R:

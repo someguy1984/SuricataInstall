@@ -104,7 +104,10 @@ def detail(args):
                 elif "name" in val:
                     val = val["name"]
                 else:
-                    continue
+                    # eBPF and perf arguments: the function a kprobe is put on, a map's or program's name, else its type
+                    val = next((val[k] for k in ("KprobeFunc", "MapName", "ProgName", "MapType", "ProgType") if val.get(k)), None)
+                    if val is None:
+                        continue
             elif key in ("int_arg", "uint_arg", "size_arg", "long_arg") and "label" not in arg:
                 continue  # access masks and the like: no use to a reader
             text = " ".join(str(val).split())

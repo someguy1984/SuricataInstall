@@ -5,3 +5,23 @@
 # The rules that stop DNS leaving the machine are not here: they belong to the Control D
 # lockdown (controld/files/dns-lockdown-rules.sh) and are only installed when it is, because
 # without ctrld they would cut off all DNS.
+#
+# VoidLink's kernel rootkit takes its commands in ICMP echo requests and never answers them. It knows its own
+# packets by the echo id: 0xC0DE unless changed, and its operator's probe script also tries 0xDEAD, 0xBEEF, 0xCAFE
+# and 0xFACE (https://www.elastic.co/security-labs/threat-command/illuminating-voidlink). The write-up does not
+# show which byte order the module compares in, so each id is listed both ways round. Alerts only, one an hour
+# per sender. A weak sign: the id can be changed at run time, and an ordinary ping picks one of these ten ids
+# about once in 6,500 runs.
+# What this can see here: someone probing this machine for the rootkit. On a machine that already has it, the
+# module drops its commands at PREROUTING, before the mangle INPUT chain that feeds Suricata, so they never
+# arrive. (The server kit's Suricata reads the wire with af-packet and sees those too.)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xC0DE)"; itype:8; icmp_id:49374; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000401; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xC0DE, bytes swapped)"; itype:8; icmp_id:57024; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000402; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xDEAD)"; itype:8; icmp_id:57005; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000403; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xDEAD, bytes swapped)"; itype:8; icmp_id:44510; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000404; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xBEEF)"; itype:8; icmp_id:48879; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000405; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xBEEF, bytes swapped)"; itype:8; icmp_id:61374; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000406; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xCAFE)"; itype:8; icmp_id:51966; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000407; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xCAFE, bytes swapped)"; itype:8; icmp_id:65226; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000408; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xFACE)"; itype:8; icmp_id:64206; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000409; rev:1;)
+alert icmp any any -> $HOME_NET any (msg:"EDR VoidLink rootkit ICMP command or probe (echo request id 0xFACE, bytes swapped)"; itype:8; icmp_id:52986; threshold:type limit,track by_src,count 1,seconds 3600; classtype:trojan-activity; priority:2; reference:url,www.elastic.co/security-labs/threat-command/illuminating-voidlink; sid:9000410; rev:1;)

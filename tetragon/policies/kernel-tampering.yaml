@@ -21,6 +21,32 @@
 #                 the reverse direction: a process calling PTRACE_TRACEME to let
 #                 its parent control it (an anti-debugging and injection trick).
 #   gdb, strace and crash reporters show up in both, which is expected.
+#   security_perf_event_alloc
+#                 a perf event being opened. A kprobe or kretprobe attached the
+#                 classic way (perf_event_open, which is what libbpf does for
+#                 SEC("kprobe/...")) is one, and the entry names the kernel
+#                 function it is put on (KprobeFunc). A rootkit's eBPF helper
+#                 that edits what `ss` is told sits on __sys_recvmsg. perf and
+#                 profilers show up here too. Not seen: kprobe-multi and fentry
+#                 attachments, which do not open a perf event (bpf_check still
+#                 logs the program).
+#   security_bpf_map_create (security_bpf_map_alloc before Linux 6.9)
+#                 an eBPF map being created: its type, sizes and name (the
+#                 kernel keeps 15 characters). Both names are listed and the one
+#                 this kernel does not have is skipped (ignore.callNotFound).
+#                 Tetragon, its CLI, systemd and runc are excluded, as for programs.
+#   security_kernel_read_file
+#                 a kernel module read from a file that is not under
+#                 /usr/lib/modules, where every packaged and DKMS module lives.
+#                 A module built or dropped somewhere else (/root, /tmp, a home
+#                 directory) is how a rootkit normally arrives. /lib/modules is
+#                 a link into /usr/lib and resolves to it. monitor-kernel-modules
+#                 logs every load; this entry is the one worth a look. The entry
+#                 is the attempt: a kernel that enforces module signatures may
+#                 still refuse it. Two ways round it, both logged elsewhere: a
+#                 module passed from memory (init_module) has no file, and one
+#                 copied into /usr/lib/modules first is a write there
+#                 (boot-config).
 #
 # Based on examples/policylibrary/bpf.yaml and examples/tracingpolicy/sys_ptrace.yaml.
 apiVersion: cilium.io/v1alpha1
@@ -79,3 +105,78 @@ spec:
       type: "string"
       resolve: "comm"
       label: "tracer_comm"
+  - call: "security_perf_event_alloc"
+    syscall: false
+    message: "Perf event opened (a kprobe attached this way names its function)"
+    args:
+    - index: 0
+      type: "perf_event"
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/bin/tetragon"
+        - "/usr/local/bin/tetragon"
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+  - call: "security_bpf_map_alloc" # before Linux 6.9
+    syscall: false
+    message: "eBPF map created"
+    args:
+    - index: 0
+      type: "bpf_map"
+    ignore:
+      callNotFound: true
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/bin/tetragon"
+        - "/usr/local/bin/tetragon"
+        - "/usr/bin/tetra"          # the CLI probes for map support each time it starts
+        - "/usr/local/bin/tetra"
+        - "/usr/lib/systemd/systemd"
+        - "/usr/bin/runc"
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+  - call: "security_bpf_map_create" # Linux 6.9 and later
+    syscall: false
+    message: "eBPF map created"
+    args:
+    - index: 0
+      type: "bpf_map"
+    ignore:
+      callNotFound: true
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/bin/tetragon"
+        - "/usr/local/bin/tetragon"
+        - "/usr/bin/tetra"          # the CLI probes for map support each time it starts
+        - "/usr/local/bin/tetra"
+        - "/usr/lib/systemd/systemd"
+        - "/usr/bin/runc"
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+  - call: "security_kernel_read_file"
+    syscall: false
+    message: "Kernel module loaded from outside /usr/lib/modules"
+    args:
+    - index: 0
+      type: "file"
+    - index: 1
+      type: "int" # enum kernel_read_file_id
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Equal"
+        values:
+        - "2" # READING_MODULE
+      - index: 0
+        operator: "NotPrefix"
+        values:
+        - "/usr/lib/modules/"

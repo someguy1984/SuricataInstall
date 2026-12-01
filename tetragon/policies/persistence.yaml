@@ -75,6 +75,8 @@ spec:
         - "/etc/ld.so.conf"
         - "/etc/udev/rules.d/"
         - "/etc/modules-load.d/"
+        - "/etc/modules"                    # the file modules-load.d/modules.conf links to
+        - "/usr/lib/modules-load.d/"
         - "/etc/modprobe.d/"
         # remote login keys, and ssh options that run commands
         - "@HOME@/.ssh/authorized_keys"
@@ -138,6 +140,7 @@ spec:
         - "/etc/ld.so.conf.d"
         - "/etc/udev/rules.d"
         - "/etc/modules-load.d"
+        - "/usr/lib/modules-load.d"
         - "/etc/modprobe.d"
         - "/etc/apt/sources.list.d"
         - "/etc/apt/trusted.gpg.d"
@@ -179,6 +182,7 @@ spec:
         # in /etc
         - "ld.so.preload"
         - "ld.so.conf"
+        - "modules"
         - "rc.local"
         - "environment"
         - "anacrontab"
@@ -212,6 +216,7 @@ spec:
         - "/etc/ld.so.conf.d"
         - "/etc/udev/rules.d"
         - "/etc/modules-load.d"
+        - "/usr/lib/modules-load.d"
         - "/etc/modprobe.d"
         - "/etc/apt/sources.list.d"
         - "/etc/apt/trusted.gpg.d"
@@ -253,6 +258,7 @@ spec:
         # in /etc
         - "ld.so.preload"
         - "ld.so.conf"
+        - "modules"
         - "rc.local"
         - "environment"
         - "anacrontab"
@@ -294,6 +300,7 @@ spec:
         - "/etc/ld.so.conf.d"
         - "/etc/udev/rules.d"
         - "/etc/modules-load.d"
+        - "/usr/lib/modules-load.d"
         - "/etc/modprobe.d"
         - "/etc/apt/sources.list.d"
         - "/etc/apt/trusted.gpg.d"
@@ -335,6 +342,7 @@ spec:
         # in /etc
         - "ld.so.preload"
         - "ld.so.conf"
+        - "modules"
         - "rc.local"
         - "environment"
         - "anacrontab"

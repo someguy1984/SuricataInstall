@@ -459,7 +459,7 @@ class TestOtherFiles(unittest.TestCase):
         self.assertIn("Pin: version 1:8.*", read("suricata.apt-pin"))
         for l in read("suricata-local.rules").splitlines():
             if l and not l.startswith("#"):
-                self.assertRegex(l, r"^alert tcp .* sid:90003\d\d; rev:1;\)$")
+                self.assertRegex(l, r"^alert (tcp|icmp) .* sid:9000[34]\d\d; rev:1;\)$")
 
     def test_rules_update_script_syntax_and_the_ban_sid_extraction(self):
         path = os.path.join(FILES, "edr-rules-update")

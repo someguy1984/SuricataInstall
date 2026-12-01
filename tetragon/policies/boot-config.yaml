@@ -1,9 +1,10 @@
 # Observe-only: log changes to the boot configuration: the kernel command line,
 # the bootloader and its menu, the kernels, initrds and EFI binaries in /boot, and
-# the hooks that run as root when a kernel is installed. Whoever can change these
-# decides what the next boot runs (for example by dropping a security module from
-# the kernel command line), and a file here can be removed or swapped for another
-# without ever being written to.
+# the hooks that run as root when a kernel is installed, what goes into the next
+# initrd (/etc/initramfs-tools: its module list, hooks and scripts), and the
+# kernel's module tree. Whoever can change these decides what the next boot runs
+# (for example by dropping a security module from the kernel command line), and a
+# file here can be removed or swapped for another without ever being written to.
 #
 # Three ways of changing it are covered:
 #   security_file_permission  writing into a file (MAY_WRITE, 0x02). Every write()
@@ -17,6 +18,14 @@
 # Expected entries: kernel installs and removals, update-grub (grub.cfg.new ->
 # grub.cfg), update-initramfs, firmware updates, and grubenv being rewritten at
 # boot. Anything else is worth a look.
+#
+# /usr/lib/modules is watched for a module being written or moved into place: a
+# module there loads by name, at boot if something asks for it, and is not flagged
+# by kernel-tampering's "loaded from outside /usr/lib/modules". dpkg is left out by
+# binary path, or every kernel upgrade would log each of its few thousand modules.
+# Expected entries: depmod rewriting the modules.* index files after a kernel
+# install, and dkms building a module (updates/dkms). Not seen: a hard link made
+# into the tree, and deletions there.
 #
 # The delete and rename hooks see a directory and a name, not a full path, so they
 # match the whole of /etc/default. Other packages keep their settings there too:
@@ -48,10 +57,27 @@ spec:
         - "/etc/grub.d/"
         - "/boot/"                          # grub, EFI binaries, kernels, initrds
         - "/etc/kernel/"                    # postinst.d/ hooks run as root
+        - "/etc/initramfs-tools/"           # modules, hooks and scripts built into the initrd
       - index: 1
         operator: "Mask"
         values:
         - "2" # MAY_WRITE
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/usr/lib/modules/"               # the kernel's module tree
+      - index: 1
+        operator: "Mask"
+        values:
+        - "2" # MAY_WRITE
+      matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/bin/dpkg"
       matchActions:
       - action: Post
         rateLimit: "1m"
@@ -75,6 +101,7 @@ spec:
         - "/etc/grub.d"
         - "/boot"
         - "/etc/kernel"
+        - "/etc/initramfs-tools"
 
   - call: "security_path_rename"
     syscall: false
@@ -97,6 +124,7 @@ spec:
         - "/etc/grub.d"
         - "/boot"
         - "/etc/kernel"
+        - "/etc/initramfs-tools"
     - matchArgs:
       - index: 2
         operator: "Prefix"
@@ -105,3 +133,13 @@ spec:
         - "/etc/grub.d"
         - "/boot"
         - "/etc/kernel"
+        - "/etc/initramfs-tools"
+    - matchArgs: # a module moved into the kernel's module tree
+      - index: 2
+        operator: "Prefix"
+        values:
+        - "/usr/lib/modules"
+      matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/bin/dpkg"
