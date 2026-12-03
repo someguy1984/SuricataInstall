@@ -78,20 +78,43 @@ systemctl is-enabled --quiet tetragon-alerts 2>/dev/null ||
 
 section "Policies"
 mapfile -t want < <(sed -n 's/^  name: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$ETC"/tetragon.tp.d/*.yaml 2>/dev/null | sort -u)
-loaded=$(tetra tracingpolicy list 2>/dev/null | awk 'NR > 1 { print $2, $3 }')
+# "name<TAB>state" per loaded policy, from the JSON listing. The text table's columns move
+# between releases: v1.8 added DOMAIN before STATE and prints the hooks of a partly loaded
+# policy as extra rows, which turned all 16 policies into false "is static" failures.
+# A policy that is partly loaded only because this kernel lacks a hook counts as enabled:
+# Tetragon allows a missing call only where the policy says ignore.callNotFound
+# (kernel-tampering lists security_bpf_map_alloc, which Linux 6.9 replaced).
+loaded=$(tetra tracingpolicy list -o json 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    policies = json.load(sys.stdin).get("policies") or []
+except ValueError:
+    sys.exit()
+for p in policies:
+    state = p.get("state", "?").removeprefix("TP_STATE_").lower()
+    hooks = p.get("hook_statuses") or []
+    skipped = [h for h in hooks if h.get("state") == "STATUS_CALL_NOT_FOUND"]
+    broken = [h.get("hook_description", "?") + ": " + h.get("state", "?").removeprefix("STATUS_").lower()
+              for h in hooks if h.get("state") not in ("STATUS_LOADED", "STATUS_CALL_NOT_FOUND")]
+    if broken:
+        state += " (" + ", ".join(broken) + ")"
+    elif state == "partially_enabled" and skipped:
+        state = "enabled"
+    print(p.get("name", "?"), state, sep="\t")
+')
 if [[ ${#want[@]} -eq 0 ]]; then
 	fail "No policies in $ETC/tetragon.tp.d"
 fi
 bad=0
 for name in "${want[@]}"; do
-	state=$(awk -v n="$name" '$1 == n { print $2 }' <<<"$loaded")
+	state=$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' <<<"$loaded")
 	if [[ $state != enabled ]]; then
 		fail "Policy '$name' is ${state:-not loaded}"
 		bad=1
 	fi
 done
 [[ ${#want[@]} -gt 0 && $bad -eq 0 ]] && pass "All ${#want[@]} policies are loaded and enabled"
-while read -r name _; do
+while IFS=$'\t' read -r name _; do
 	[[ -n $name ]] || continue
 	printf '%s\n' "${want[@]}" | grep -qxF -- "$name" || warn "Policy '$name' is loaded but is not in $ETC/tetragon.tp.d (added by hand?)"
 done <<<"$loaded"

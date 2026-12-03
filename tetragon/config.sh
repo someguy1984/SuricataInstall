@@ -5,10 +5,10 @@
 # Pinned versions. Tags can be moved to point at different content, so the
 # image digests and tarball checksums below are what is actually trusted.
 # When upgrading, update all of them together (see local_install.sh header).
-TETRAGON_VERSION="v1.7.1"
-TETRAGON_IMAGE="quay.io/cilium/tetragon:${TETRAGON_VERSION}@sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02"
-TETRAGON_TARBALL_SHA256_amd64="2f36a7bbb2b3d77a011383a01c8f804fe7761d934a76ff2fdf99ebad6f3e89ae"
-TETRAGON_TARBALL_SHA256_arm64="aa71d12eddd962003e9fd78e3b3534185af5b2728c7d21ab3cb0f7fe2dc87702"
+TETRAGON_VERSION="v1.8.0"
+TETRAGON_IMAGE="quay.io/cilium/tetragon:${TETRAGON_VERSION}@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d"
+TETRAGON_TARBALL_SHA256_amd64="e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59"
+TETRAGON_TARBALL_SHA256_arm64="f894ff7fc0fe1d7c778bee183fd6710b4b70fc3269ce06994e8637c485c1f2af"
 VIEWER_IMAGE="python:3.13-alpine@sha256:7984cf56ceaddebe4fefeb75d64000b9f45d8b77b11a09b24524da6cdc3af0c8"
 
 # Event log retention. Tetragon's default (5 x 10 MB) only held a few hours
