@@ -247,6 +247,20 @@ def loaded_policies(env):
         for k, v in it.items():
             if re.fullmatch(r"(n_?monitor|would_?be_?kills|monitor_?count)", k.lower()) and isinstance(v, int) and not isinstance(v, bool):
                 kills = max(kills, v)
+        # Tetragon 1.7 prints the counters as {"stats": {"action_counters": {"post": "3", "monitor_signal": "3"}}}: the
+        # NMONITOR column of the table is the sum of the monitor_* ones, each a number or a string of digits
+        stats = it.get("stats")
+        counters = stats.get("action_counters") if isinstance(stats, dict) else None
+        if isinstance(counters, dict):
+            total = 0
+            for k, v in counters.items():
+                if not (isinstance(k, str) and k.lower().startswith("monitor")) or isinstance(v, bool):
+                    continue
+                if isinstance(v, int) and v >= 0:
+                    total += v
+                elif isinstance(v, str) and re.fullmatch(r"[0-9]{1,18}", v):
+                    total += int(v)
+            kills = max(kills, total)
         out[name] = {"mode": norm_mode(it.get("mode", "")), "state": norm_state(it.get("state", "")), "kills": kills}
     return out
 

@@ -130,6 +130,28 @@ class TestGates(PolicyCase):
             self.assertEqual(p["want"], "monitor", name)
             self.assertTrue(p["gate"], name)
 
+    def test_the_counters_of_tetragon_1_7_are_read(self):
+        """`tetra tracingpolicy list -o json` of v1.7.1, as a live host printed it: the would-be kills are strings under
+        stats.action_counters, and NMONITOR is the sum of the monitor_* ones. Read as 0, no hook was ever seen."""
+        self.state_file(**{"nginx-exec": {"monitor_since": NOW - 25 * 3600, "loaded_at": NOW - 25 * 3600},
+                           "sctp-socket": {"loaded_at": NOW - 100, "monitor_since": NOW - 100}})
+        self.fx[TETRA + "tracingpolicy list -o json"] = {"rc": 0, "out": json.dumps({"policies": [
+            {"id": "3", "name": "edr-canary", "sensors": ["generic_kprobe"], "enabled": True, "state": "TP_STATE_ENABLED",
+             "kernel_memory_bytes": "860928", "mode": "TP_MODE_ENFORCE", "stats": {"action_counters": {"post": "1", "signal": "1"}}},
+            {"id": "8", "name": "sctp-socket", "sensors": ["generic_kprobe"], "enabled": True, "state": "TP_STATE_ENABLED",
+             "kernel_memory_bytes": "860928", "mode": "TP_MODE_MONITOR", "stats": {"action_counters": {"post": "3", "monitor_signal": "3"}}},
+            {"id": "9", "name": "nginx-exec", "sensors": ["generic_kprobe"], "enabled": True, "state": "TP_STATE_ENABLED",
+             "kernel_memory_bytes": "860928", "mode": "TP_MODE_MONITOR",
+             "stats": {"action_counters": {"post": "5", "monitor_signal": "2", "monitor_override": 1, "bogus": "x"}}}]})}
+        by = self.by_name(self.run_check())
+        self.assertEqual(by["sctp-socket"]["would_be_kills"], 3)
+        self.assertEqual(by["nginx-exec"]["would_be_kills"], 3)
+        self.assertEqual(by["nginx-exec"]["want"], "monitor")              # a would-be kill restarts the 24 h clock
+        self.assertEqual(by["edr-canary"]["would_be_kills"], 0)            # "signal" is a real kill, not a would-be one
+        state = self.read_json("/var/lib/edr-policy-check/state.json")["policies"]
+        self.assertTrue(state["sctp-socket"]["hook_seen"])
+        self.assertEqual(state["nginx-exec"]["monitor_since"], NOW)
+
     def test_sctp_socket_needs_the_monitor_canary_and_no_sctp_user(self):
         self.state_file(**{"sctp-socket": {"loaded_at": NOW - 100, "monitor_since": NOW - 100}})
         self.fx[TETRA + "tracingpolicy list -o json"] = self.loaded({"sctp-socket": "monitor", "edr-canary": "enforce"})
