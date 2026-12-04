@@ -101,6 +101,15 @@ class TestUnitFiles(unittest.TestCase):
         self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service bpf"])
         self.assertEqual(s[("Service", "CapabilityBoundingSet")], ["CAP_SETUID CAP_SETGID"])
 
+    def test_the_policy_check_can_open_the_sctp_canary_socket_and_nothing_else_on_the_network(self):
+        """The SCTP monitor canary is socket(AF_INET, SOCK_SEQPACKET, 132): the family must pass seccomp to reach the hook."""
+        s = directives(read("edr-policy-check.service"))
+        self.assertEqual(s[("Service", "RestrictAddressFamilies")], ["AF_UNIX AF_NETLINK AF_INET"])
+        self.assertEqual(s[("Service", "IPAddressDeny")], ["any"])
+        self.assertNotIn(("Service", "IPAddressAllow"), s)
+        with open(os.path.join(AGENT, "edr-policy-check")) as f:
+            self.assertIn("socket.socket(socket.AF_INET, socket.SOCK_SEQPACKET, 132)", f.read())
+
     def test_the_policy_check_does_not_name_its_user(self):
         """It runs the canary through setpriv: with User=root written out systemd 259 refuses that setresuid, and the canary reads as not killed."""
         s = directives(read("edr-policy-check.service"))

@@ -3,7 +3,12 @@
 # to that hub. A temporary setup for trying the kit on a laptop (Ubuntu 24.04 or 26.04). A real hub is its own droplet.
 #
 #   ./install_local_hub_docker_and_client.sh [--hub-only] [--yes] [-- CLIENT-FLAG ...]
+#   ./install_local_hub_docker_and_client.sh --ui
 #
+#   --ui         open the hub's dashboard on this machine, once the hub is installed. The dashboard listens on the
+#                box's own loopback only (a real hub is reached through an SSH tunnel), so this forwards
+#                127.0.0.1:8450 here to it through `docker exec`, prints a one-time login link for a browser on this
+#                machine, and runs until Ctrl-C. Nothing is installed or changed
 #   --hub-only   stop after the hub box is installed and answers on this machine; the client is not touched
 #   --yes        do not ask before going ahead (the client installer still asks its own question, and still waits
 #                for its confirmation: see step 6)
@@ -66,11 +71,12 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 2; }
 refuse() { echo "REFUSED: $*" >&2; exit 3; }
 
-HUB_ONLY=0 YES=0 CLIENT_FLAGS=() CLIENT_FLAGS_GIVEN=0
+HUB_ONLY=0 YES=0 UI=0 CLIENT_FLAGS=() CLIENT_FLAGS_GIVEN=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         --hub-only) HUB_ONLY=1 ;;
         --yes|-y) YES=1 ;;
+        --ui) UI=1 ;;
         --) shift; CLIENT_FLAGS=("$@"); CLIENT_FLAGS_GIVEN=1; break ;;
         -h|--help) usage 0 ;;
         *) echo "unknown option: $1" >&2; usage ;;
@@ -78,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $HUB_ONLY -eq 0 || $CLIENT_FLAGS_GIVEN -eq 0 ]] || { echo "--hub-only installs no client: it takes no client flags" >&2; usage; }
+[[ $UI -eq 0 || $HUB_ONLY$YES$CLIENT_FLAGS_GIVEN == 000 ]] || { echo "--ui only opens the dashboard: it takes no other option" >&2; usage; }
 [[ $HUB_IP =~ ^([0-9]{1,3}\.){3}([0-9]{1,3})$ ]] || { echo "EDR_LOCAL_HUB_IP is not an IPv4 address: $HUB_IP" >&2; exit 64; }
 LAST=${BASH_REMATCH[2]}
 [[ $LAST -ge 2 && $LAST -le 254 ]] || { echo "EDR_LOCAL_HUB_IP must end in 2 to 254 (.1 is the Docker gateway): $HUB_IP" >&2; exit 64; }
@@ -174,6 +181,121 @@ has_flag() {   # has_flag FLAG : among the client flags given after --
     return 1
 }
 
+rootless_socket() {   # the rootless daemon's socket, when DOCKER_HOST is not set and there is no system one
+    local rt
+    if [[ -z ${DOCKER_HOST:-} && ! -S /var/run/docker.sock ]]; then
+        rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+        if [[ -S $rt/docker.sock ]]; then export DOCKER_HOST=unix://$rt/docker.sock; fi
+    fi
+}
+
+# ---- --ui: the hub's dashboard in a browser on this machine -------------------------------------------------------------
+# The dashboard binds 127.0.0.1 inside the box and accepts only that Host name, so a published port could not reach
+# it. Each connection to 127.0.0.1:PORT here is carried by one `docker exec -i` to a few lines of Python in the box
+# that connect to the box's 127.0.0.1:PORT: the browser sees the same host and port as the dashboard does.
+UI_RELAY_PY='
+import os, socket, subprocess, sys, threading
+
+box, port = sys.argv[1], int(sys.argv[2])
+INNER = """
+import os, socket, sys, threading
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+s.settimeout(None)
+def up():
+    try:
+        while True:
+            b = os.read(0, 65536)
+            if not b:
+                break
+            s.sendall(b)
+    except OSError:
+        pass
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+threading.Thread(target=up, daemon=True).start()
+try:
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        while b:
+            b = b[os.write(1, b):]
+except OSError:
+    pass
+"""
+
+def serve(conn):
+    p = subprocess.Popen(["docker", "exec", "-i", box, "python3", "-I", "-c", INNER, str(port)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    def up():
+        try:
+            while True:
+                b = conn.recv(65536)
+                if not b:
+                    break
+                p.stdin.write(b)
+        except OSError:
+            pass
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=up, daemon=True).start()
+    try:
+        while True:
+            b = os.read(p.stdout.fileno(), 65536)
+            if not b:
+                break
+            conn.sendall(b)
+    except OSError:
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        p.kill()
+        p.wait()
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    srv.bind(("127.0.0.1", port))
+except OSError as e:
+    sys.exit("ERROR: cannot listen on 127.0.0.1:%d on this machine (%s): is --ui already running?" % (port, e.strerror))
+srv.listen(32)
+try:
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+except KeyboardInterrupt:
+    print()
+'
+if [[ $UI -eq 1 ]]; then
+    [[ $EUID -ne 0 ]] || refuse "run this as your normal user, not as root or with sudo: rootless Docker belongs to that user"
+    for tool in docker python3; do
+        command -v "$tool" >/dev/null || refuse "the command $tool is missing"
+    done
+    rootless_socket
+    [[ $(box_state) == running ]] || refuse "the hub box $BOX is not running: run this script without --ui first"
+    UI_PORT=$(hubx edr-hub settings get ui_port 2>/dev/null | sed -n 's/^ui_port = \([0-9][0-9]*\).*/\1/p')
+    UI_PORT=${UI_PORT:-8450}
+    LINK=$(hubx edr-hub ui-login | head -n 1) || die "the hub made no login link (docker exec $BOX edr-hub status)"
+    [[ $LINK == "http://127.0.0.1:$UI_PORT/"* ]] || die "the hub's login link is not for 127.0.0.1:$UI_PORT (its ui_host is set): $LINK"
+    cat <<UI
+
+The hub's dashboard is forwarded to 127.0.0.1:$UI_PORT on this machine. Open this link in a browser here
+(one use, valid for 10 minutes; the page then holds a session until it has been idle too long):
+
+    $LINK
+
+Ctrl-C ends the forwarding. Run this again for a new link.
+UI
+    exec python3 -I -c "$UI_RELAY_PY" "$BOX" "$UI_PORT"
+fi
+
 # ---- 1. pre-flight: nothing is changed here ----------------------------------------------------------------------------
 say "Step 1: pre-flight"
 [[ $EUID -ne 0 ]] || refuse "run this as your normal user, not as root or with sudo: rootless Docker belongs to that user, and the script calls sudo itself"
@@ -195,10 +317,7 @@ else
     refuse "the client supports Ubuntu 24.04 and 26.04 (found: ${OS_ID:-unknown} $OS_VER); --hub-only still works here"
 fi
 
-if [[ -z ${DOCKER_HOST:-} && ! -S /var/run/docker.sock ]]; then
-    RT=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-    if [[ -S $RT/docker.sock ]]; then export DOCKER_HOST=unix://$RT/docker.sock; fi
-fi
+rootless_socket
 SEC=$(docker info -f '{{.SecurityOptions}}' 2>/dev/null) || refuse "the Docker daemon does not answer for $(id -un) (docker info)"
 [[ $SEC == *rootless* ]] || refuse "this Docker daemon is not rootless, and the hub box runs privileged: on a rootful daemon that is root on this machine. Set up rootless Docker (dockerd-rootless-setuptool.sh install)"
 
@@ -412,6 +531,7 @@ Day to day:
   docker exec $BOX edr-hub status                      the hub
   docker exec $BOX edr-hub events --host $NAME --since 1h
   docker exec $BOX edr-hub incidents --open
+  $0 --ui      the hub's dashboard in a browser on this machine
 
 Remove everything:
   sudo edr-uninstall --plan && sudo edr-uninstall --yes

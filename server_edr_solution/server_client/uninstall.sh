@@ -317,6 +317,11 @@ classify() {
         *) echo LEAVE_PRESENT ;;
     esac
 }
+# A unit that came with a package the kit installed is in the manifest as "enabled before": the package put it there in
+# step 3 and step 4 recorded what it found. It did not exist before the kit, and it goes with the purge.
+unit_of_kit_package() {   # unit_of_kit_package ENTRIES KIND NAME
+    [[ $2 == unit && $3 == *.service ]] && grep -q -P "^entry\tpackage\t\Q${3%.service}\E\t1\t" <<<"$1"
+}
 describe() {   # action kind path prior
     case $1 in
         REMOVE) echo "remove $3" ;;
@@ -335,6 +340,7 @@ describe() {   # action kind path prior
         LEAVE_EDITED) echo "leave $3: changed since install and a prior copy exists; check it by hand" ;;
         LEAVE_NOTFILE) echo "leave $3: it is not the file the kit wrote" ;;
         LEAVE_PRESENT) echo "leave $3: it existed before the kit" ;;
+        WITH_PACKAGE) echo "$3 goes with package ${3%.service}: the kit installed that package and purges it" ;;
         *) echo "$1 $3" ;;
     esac
 }
@@ -415,7 +421,9 @@ plan() {
     while IFS=$'\t' read -r tag f1 f2 f3 f4 f5 _; do
         case $tag in
             refuse) refused=$((refused + 1)); echo "REFUSE $f1: $f2" ;;
-            entry) action=$(classify "$f1" "$f3" "$f5"); describe "$action" "$f1" "$f2" "$f3"; : "$f4" ;;
+            entry) action=$(classify "$f1" "$f3" "$f5")
+                if [[ $action == LEAVE_PRESENT ]] && unit_of_kit_package "$out" "$f1" "$f2"; then action=WITH_PACKAGE; fi
+                describe "$action" "$f1" "$f2" "$f3"; : "$f4" ;;
         esac
     done <<<"$out"
     say "Step 9: the code, the state, the users"
@@ -507,6 +515,7 @@ replay_kind() {   # replay_kind KIND "STEPS"
         [[ $steps == '*' || " $steps " == *" $step "* ]] || continue
         [[ $KEEP_SCTP -eq 0 || $name != /etc/modprobe.d/edr-sctp-block.conf ]] || { echo "kept by --keep-sctp-block: $name"; continue; }
         action=$(classify "$k" "$a" "$cond")
+        if [[ $action == LEAVE_PRESENT ]] && unit_of_kit_package "$MANIFEST_OUT" "$k" "$name"; then action=WITH_PACKAGE; fi
         case $action in
             REMOVE|REMOVE_EDITED)
                 [[ $action == REMOVE_EDITED ]] && echo "NOTE: $name was changed since install."

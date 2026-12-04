@@ -128,6 +128,23 @@ class TestPlan(RootCase):
         self.assertNotIn("REFUSE", out)
         self.assertIn("not enrolled: no deregister", out)
 
+    def test_a_unit_of_a_package_the_kit_installed_is_not_said_to_have_existed_before(self):
+        """Step 4 records suricata.service as enabled before, because the package of step 3 had just made it. Seen on a
+        real uninstall: "leave suricata.service: it existed before the kit", then "purged suricata"."""
+        self.good_manifest()
+        os.makedirs(self.root + "/usr/local/lib/edr-agent")
+        out = self.run_plan().stdout
+        self.assertIn("suricata.service goes with package suricata: the kit installed that package and purges it", out)
+        self.assertNotIn("leave suricata.service", out)
+
+    def test_a_unit_of_a_package_that_was_there_before_is_still_left(self):
+        self.manifest(manifest_doc(session(units=[{"name": "suricata.service", "prior_enabled": True, "prior_active": True, "step": 4}],
+                                           packages=[{"name": "suricata", "by_kit": False, "step": 3}])))
+        os.makedirs(self.root + "/usr/local/lib/edr-agent")
+        out = self.run_plan().stdout
+        self.assertIn("leave suricata.service: it existed before the kit", out)
+        self.assertNotIn("goes with package", out)
+
     def test_partial_flags_are_in_the_plan(self):
         self.good_manifest()
         out = self.run_plan("--keep-dns", "--keep-tetragon", "--keep-suricata", "--keep-sctp-block", "--keep-config", "--keep-logs", "--purge").stdout

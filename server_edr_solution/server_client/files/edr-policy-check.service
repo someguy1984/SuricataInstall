@@ -14,7 +14,10 @@ ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-policy-check
 Group=edr-agent
 UMask=0027
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# AF_INET: the SCTP monitor canary opens socket(AF_INET, SOCK_SEQPACKET, 132) so that the sctp-socket hook counts it.
+# Without AF_INET here seccomp refuses the call before the kernel hook, NMONITOR never rises and sctp-socket is never
+# promoted. No packet can leave: IPAddressDeny=any stays.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
 IPAddressDeny=any
 ProtectHome=yes
 # bpf: tetra makes one bpf() call as it starts (seen with v1.7.1 on Linux 7.0) and a filter without it kills tetra with
