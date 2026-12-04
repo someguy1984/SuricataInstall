@@ -24,16 +24,35 @@ class SrcCase(Tmp):
 
 # ---- Tetragon ---------------------------------------------------------------------------------------
 def kprobe(policy, function="security_bprm_check", binary="/bin/sh", args="-c id", parent="/usr/sbin/nginx", uid=33,
-           action=None, kargs=None, message=None, extra_process=None):
+           action=None, kargs=None, message=None, extra_process=None, parent_args=""):
     proc = {"exec_id": "x", "pid": 4242, "uid": uid, "cwd": "/", "binary": binary, "arguments": args}
     proc.update(extra_process or {})
-    k = {"process": proc, "parent": {"binary": parent, "arguments": ""}, "function_name": function,
+    k = {"process": proc, "parent": {"binary": parent, "arguments": parent_args}, "function_name": function,
          "args": kargs if kargs is not None else [{"linux_binprm_arg": {"path": binary}}], "policy_name": policy}
     if action:
         k["action"] = action
     if message:
         k["message"] = message
     return {"process_kprobe": k, "node_name": "web1", "time": "2026-11-19T10:15:02.481234567Z"}
+
+
+def cred(uid=0, euid=None):
+    """process_credentials as Tetragon sends them with enable-process-cred: the uids the process was started with."""
+    euid = uid if euid is None else euid
+    return {"process_credentials": {"uid": uid, "gid": uid, "euid": euid, "egid": euid, "suid": euid, "sgid": euid,
+                                    "fsuid": euid, "fsgid": euid}}
+
+
+EXECUTOR = dict(binary="/proc/self/fd/16", args="--deserialize 193 --log-level info --log-target journal-or-kmsg")
+HELPER_PARENT = dict(parent="/proc/self/fd/16", parent_args="--deserialize 109 --log-level info --log-target journal-or-kmsg")
+READ, WRITE = {"int_arg": 4}, {"int_arg": 2}
+
+
+def routine(policy, function, binary, parent, uid=0, real=None, args="", kargs=None, **kw):
+    """A hit shaped like the recorded ones: started as root unless `real` names who called a setuid program."""
+    extra = cred(uid if real is None else real, uid)
+    return kprobe(policy, function=function, binary=binary, parent=parent, uid=uid, args=args,
+                  kargs=kargs if kargs is not None else [{"int_arg": 0}], extra_process=extra, **kw)
 
 
 def pexec(binary="/usr/bin/ls", args="-l", parent="/usr/bin/bash", links=1, inode=True):
@@ -168,6 +187,125 @@ class TestTetragonSource(SrcCase):
             self.assertEqual(events[0]["kind"], "tetragon.env-read")
         # only env-read is relaxed: the same process tripping another policy is still reported
         self.assertEqual(len(self.s.parse_line(json.dumps(kprobe("persistence", **helper)))), 1)
+
+    def test_the_kit_helpers_are_known_under_systemds_executor(self):
+        # systemd 255 and later start a unit through an executor run from a descriptor: that is the helper's parent
+        helper = dict(binary="/usr/bin/python3", args="-I /usr/local/lib/edr-agent/edr-inventory", uid=0, **HELPER_PARENT)
+        self.assertEqual(self.s.parse_line(json.dumps(kprobe("env-read", **helper))), [])
+        for forged in (dict(helper, parent_args=""), dict(helper, parent_args="-c x --deserialize 1"),       # not the executor's arguments
+                       dict(helper, parent="/proc/self/fd/16x"), dict(helper, parent="/tmp/proc/self/fd/16"),
+                       dict(helper, uid=33)):
+            self.assertEqual(len(self.s.parse_line(json.dumps(kprobe("env-read", **forged)))), 1, forged)
+
+    def test_routine_callers_of_the_always_reported_policies_are_low(self):
+        pe, sf, st = "privilege-escalation", "sensitive-files", "stack-tamper"
+        sudo, sshd, session, auth = "/usr/bin/sudo", "/usr/sbin/sshd", "/usr/lib/openssh/sshd-session", "/usr/lib/openssh/sshd-auth"
+        py, inventory, home_net = "/usr/bin/python3", "-I /usr/local/lib/edr-agent/edr-inventory", "-I /usr/local/lib/edr-agent/edr-home-net"
+        shadow = [{"file_arg": {"path": "/etc/shadow"}}, READ]
+        cases = (
+            # one sudo: itself, the two PAM helpers and the command it forks for (recorded on Ubuntu 26.04, sudo-rs)
+            ("sudo", routine(pe, "__sys_setresuid", sudo, "/usr/bin/bash", real=1000, args="-i")),
+            ("sudo", routine(pe, "__sys_setuid", sudo, sudo, real=1000, args="-i")),
+            ("sudo", routine(pe, "__sys_setuid", "/usr/lib/cargo/bin/sudo", "/usr/bin/make", real=0)),
+            ("root-fsuid", routine(pe, "__sys_setfsuid", "/usr/bin/bash", sudo)),
+            ("root-fsuid", routine(pe, "__sys_setfsuid", "/usr/bin/less", "/usr/bin/journalctl")),
+            # an ssh login
+            ("sshd", routine(pe, "__sys_setuid", auth, session)),
+            ("sshd", routine(pe, "__sys_setresuid", session, session)),
+            ("sshd", routine(pe, "__sys_setreuid", session, sshd)),
+            ("sshd", routine(pe, "security_task_fix_setuid", session, sshd)),
+            ("sshd", routine(pe, "__sys_setfsuid", session, sshd)),
+            ("sshd", routine(sf, "security_file_permission", session, sshd, kargs=shadow)),
+            ("sshd", routine(sf, "security_file_permission", "/usr/lib/systemd/system-generators/sshd-socket-generator",
+                             "/usr/lib/systemd/systemd", kargs=[{"file_arg": {"path": "/etc/ssh/sshd_config.d/50-cloud-init.conf"}}, READ])),
+            ("cron", routine(pe, "__sys_setuid", "/usr/sbin/cron", "/usr/sbin/cron", args="-f -P")),
+            # systemd starting a unit, and its PAM check for a user session
+            ("systemd", routine(pe, "__sys_setresuid", parent="/usr/lib/systemd/systemd", **EXECUTOR)),
+            ("systemd", routine(pe, "__sys_setuid", parent="/proc/self/fd/16", parent_args=EXECUTOR["args"], **EXECUTOR)),
+            ("systemd", routine(pe, "security_task_fix_setuid", parent="/usr/lib/systemd/systemd", **EXECUTOR)),
+            ("systemd", routine(sf, "security_file_permission", parent="/usr/lib/systemd/systemd", kargs=shadow, **EXECUTOR)),
+            # the kit's helpers
+            ("kit-helper", routine(sf, "security_file_permission", py, args=inventory,
+                                   kargs=[{"file_arg": {"path": "/etc/sudoers.d/README"}}, READ], **HELPER_PARENT)),
+            ("kit-helper", routine(st, "security_file_permission", py, args=home_net,
+                                   kargs=[{"file_arg": {"path": "/etc/suricata/home-net.extra.tmp"}}, WRITE], **HELPER_PARENT)),
+            ("kit-helper", routine(st, "security_path_rename", py, "/usr/lib/systemd/systemd", args=home_net,
+                                   kargs=[{"path_arg": {"path": "/etc/suricata"}}, {"string_arg": "home-net.extra.tmp"}])),
+            ("kit-helper", routine(pe, "security_task_fix_setuid", "/usr/sbin/logrotate", py,
+                                   args="-s /var/lib/edr-diskguard/logrotate.state /run/edr-diskguard/logrotate.conf",
+                                   parent_args="-I /usr/local/lib/edr-agent/edr-diskguard")),
+            # journalctl being started, by anyone: the agent itself does it
+            ("journalctl", routine(st, "security_bprm_check", py, py, uid=997, args="-I /usr/local/lib/edr-agent/edr-agent.py",
+                                   kargs=[{"linux_binprm_arg": {"path": "/usr/bin/journalctl"}}])),
+        )
+        for name, hit in cases:
+            e = self.one(hit)
+            self.assertEqual((e["sev"], e["details"].get("expected")), ("LOW", name), e["summary"])
+            self.assertTrue(e["kind"].startswith("tetragon."), e)
+
+    def test_what_only_looks_routine_stays_high(self):
+        pe, sf, st = "privilege-escalation", "sensitive-files", "stack-tamper"
+        sudo, sshd, session = "/usr/bin/sudo", "/usr/sbin/sshd", "/usr/lib/openssh/sshd-session"
+        py, inventory = "/usr/bin/python3", "-I /usr/local/lib/edr-agent/edr-inventory"
+        shadow = [{"file_arg": {"path": "/etc/shadow"}}, READ]
+        no_cred = kprobe(pe, function="__sys_setresuid", binary=sudo, parent="/usr/bin/bash", uid=0, kargs=[{"int_arg": 0}])
+        cases = (
+            routine(pe, "__sys_setresuid", sudo, "/usr/bin/dash", real=33),                 # a system account calling sudo
+            routine(pe, "__sys_setresuid", sudo, "/usr/bin/dash", real=65534),
+            routine(pe, "__sys_setresuid", sudo, "/usr/sbin/php-fpm8.3", real=1000),        # from the web server's tree
+            routine(pe, "__sys_setresuid", "/usr/bin/sudo (deleted)", "/usr/bin/bash", real=1000),
+            routine(pe, "__sys_setresuid", "/tmp/sudo", "/usr/bin/bash", real=1000),
+            routine(pe, "__sys_setfsuid", sudo, "/usr/bin/bash", real=1000),                # not one of sudo's calls
+            routine(pe, "__sys_setresuid", sudo, "/usr/bin/bash", real=1000, action="KPROBE_ACTION_SIGKILL"),
+            no_cred,                                                                        # who called it is not known
+            routine(pe, "__sys_setuid", "/usr/bin/pkexec", "/usr/bin/bash", real=1000),
+            routine(pe, "__sys_setuid", session, "/usr/bin/bash"),                          # sshd's binary, not sshd's child
+            routine(pe, "__sys_setuid", "/usr/bin/python3", sshd),
+            routine(pe, "__sys_setuid", session, sshd, real=1000),                          # not started as root
+            routine(pe, "__sys_setuid", "/usr/sbin/cron", "/usr/bin/bash"),
+            routine(pe, "security_task_fix_setuid", "/usr/sbin/cron", "/usr/sbin/cron"),
+            routine(pe, "__sys_setresuid", "/proc/self/fd/16", "/usr/lib/systemd/systemd", args="-c id"),       # run from a descriptor, not the executor
+            routine(pe, "__sys_setresuid", parent="/usr/bin/bash", **EXECUTOR),
+            routine(pe, "__sys_setresuid", parent="/proc/self/fd/3", parent_args="payload", **EXECUTOR),
+            routine(pe, "__sys_setfsuid", "/usr/bin/fusermount3", "/usr/libexec/gvfsd-fuse", real=1000),     # a setuid program: not root from the start
+            routine(pe, "__sys_setuid", "/usr/bin/bash", sudo),                              # only the filesystem uid is a no-op
+            routine(pe, "security_task_fix_setuid", "/usr/sbin/logrotate", py, args="-f /etc/logrotate.conf",
+                    parent_args="-I /usr/local/lib/edr-agent/edr-diskguard"),
+            routine(pe, "security_task_fix_setuid", "/usr/sbin/logrotate", py,
+                    args="-s /var/lib/edr-diskguard/logrotate.state /run/edr-diskguard/logrotate.conf", parent_args="-I /tmp/x.py"),
+            routine(sf, "security_file_permission", session, sshd, kargs=[{"file_arg": {"path": "/etc/shadow"}}, WRITE]),
+            routine(sf, "security_file_permission", session, sshd, kargs=[{"file_arg": {"path": "/etc/shadow"}}]),   # no mask: not known to be a read
+            routine(sf, "security_file_permission", session, sshd, kargs=[{"file_arg": {"path": "/root/.ssh/id_ed25519"}}, READ]),
+            routine(sf, "security_file_permission", "/usr/bin/cat", "/usr/bin/bash", kargs=shadow),
+            routine(sf, "security_file_permission", parent="/usr/lib/systemd/systemd",
+                    kargs=[{"file_arg": {"path": "/etc/sudoers"}}, READ], **EXECUTOR),
+            routine(sf, "security_file_permission", py, args=inventory, kargs=[{"file_arg": {"path": "/etc/sudoers"}}, WRITE], **HELPER_PARENT),
+            routine(sf, "security_file_permission", py, "/usr/bin/bash", args=inventory, kargs=[{"file_arg": {"path": "/etc/sudoers"}}, READ]),
+            routine(sf, "security_file_permission", py, args="-I /tmp/edr-inventory", kargs=[{"file_arg": {"path": "/etc/sudoers"}}, READ], **HELPER_PARENT),
+            routine(st, "security_file_permission", py, args="-I /usr/local/lib/edr-agent/edr-agent.py hub-net", uid=997,
+                    kargs=[{"file_arg": {"path": "/var/lib/edr-agent/identity/gen-1/ca.pem.tmp"}}, WRITE], **HELPER_PARENT),
+            routine(st, "security_file_permission", "/usr/bin/vim", "/usr/bin/bash", kargs=[{"file_arg": {"path": "/etc/suricata/suricata.yaml"}}, WRITE]),
+            routine(st, "security_bprm_check", "/usr/bin/bash", "/usr/bin/bash", kargs=[{"linux_binprm_arg": {"path": "/usr/bin/nft"}}]),
+            routine("persistence", "security_file_permission", py, args=inventory, kargs=[{"file_arg": {"path": "/etc/cron.d/x"}}, WRITE], **HELPER_PARENT),
+            routine("kernel-tampering", "bpf_check", parent="/usr/lib/systemd/systemd", **EXECUTOR),
+        )
+        for hit in cases:
+            e = self.one(hit)
+            self.assertEqual((e["sev"], "expected" in e["details"]), ("HIGH", False), e["summary"])
+        self.ctx.web_uids = lambda: {1000}                                  # a person's account that is also a site's user
+        e = self.one(routine(pe, "__sys_setresuid", sudo, "/usr/bin/bash", real=1000))
+        self.assertEqual((e["sev"], "expected" in e["details"]), ("HIGH", False))
+
+    def test_a_journal_vacuum_is_reported_from_the_exec(self):
+        for args in ("--vacuum-time=1s", "--rotate --vacuum-size 1M", "-q --vacuum-files=1"):
+            e = self.one(pexec(binary="/usr/bin/journalctl", args=args))
+            self.assertEqual((e["kind"], e["sev"]), ("tetragon.stack-tamper", "HIGH"), args)
+            self.assertEqual(e["summary"], "stack-tamper exec /usr/bin/journalctl %s <- /usr/bin/bash" % args)
+            self.assertEqual(e["proc"], {"binary": "/usr/bin/journalctl", "args": args, "parent": "/usr/bin/bash", "uid": 0})
+            self.assertNotIn("expected", e["details"])
+        for binary, args in (("/usr/bin/journalctl", "-b"), ("/usr/bin/journalctl", "--namespace=edr --sync"),
+                             ("/usr/bin/journalctl", "-g vacuum-time"), ("/usr/bin/echo", "--vacuum-time=1s")):
+            self.assertEqual(self.s.parse_line(json.dumps(pexec(binary=binary, args=args))), [], args)
 
     def test_env_read_rating_by_binary(self):
         self.assertEqual(self.one(kprobe("env-read", binary="/usr/sbin/nginx", parent="/sbin/init"))["sev"], "HIGH")

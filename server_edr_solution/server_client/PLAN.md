@@ -1094,6 +1094,19 @@ agent **copies, never imports** it, and the original stays untouched.
   **notifications only**; the event stream is collapsed only as in Processing step 4, so every distinct event is sent.
 - The ignore list is a new server file (php-fpm, cron, apt), not `tetragon-ignore.conf`. Unit tests feed recorded
   Tetragon JSON through `describe()`.
+- **Expected callers.** The always-reported policies (`privilege-escalation`, `stack-tamper`) and `sensitive-files` are
+  tripped all day by the system's own routine, and the hub rates a `privilege-escalation` of MEDIUM or above as
+  CRITICAL. A hit from a known routine caller is therefore rated **LOW** and carries `details.expected` with its name.
+  It is never dropped: the record stays, the alarm goes. `expected_caller()` in `sources/tetragon.py` holds the list:
+  `sudo` (sudo and the children it forks, called by root or a person's account, uid 1000 to 59999), `sshd` (an ssh
+  login; the sshd generator reading `sshd_config`), `cron`, `systemd` (its executor starting a unit as root, shown
+  by Tetragon as `/proc/self/fd/N --deserialize …`), `root-fsuid` (a program started as root setting its filesystem
+  uid to 0: ncurses does it in every terminal program), `journalctl` (its start; a `--vacuum` is reported HIGH from
+  the exec event's arguments) and `kit-helper` (the root helpers reading the files they report on and writing the
+  kit's own, and the logrotate `edr-diskguard` runs). Every entry asks for the program, what started it and the
+  uids it was started with (`enable-process-cred`); none goes by a name alone. Nothing is expected from a web
+  server's tree, a `[sites] web_users` account, a killed process or a binary with no file behind it. sudo and ssh
+  logins are still reported by the journal source (`auth.sudo`, `ssh.login`).
 
 **Processing**
 1. **Normalise** to the Appendix B shape (versions, id, sequence, boot id, UTC `ts`).

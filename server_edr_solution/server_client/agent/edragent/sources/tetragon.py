@@ -5,6 +5,11 @@ it is copied, never imported, and the original stays as it is). describe() is sp
 process_exec is labelled by its event type and called fileless only when the binary's inode has no links;
 other event types are handled. The notify script's dedup and burst limiter are not used here: the event
 stream is collapsed only by the pipeline (client PLAN section 4.5, Processing 4).
+
+The policies in ALWAYS are never dropped, but the system's own routine trips them all day: sudo, an ssh login,
+cron, systemd starting a unit, the kit's helpers. expected_caller() names those, and such a hit is rated LOW and
+carries details.expected: it stays in the record and stops being an alarm (the hub rates a privilege-escalation
+of MEDIUM or above as CRITICAL, and keeps a LOW).
 """
 import json
 import os
@@ -45,6 +50,25 @@ APT_PARENTS = ("/usr/bin/dpkg", "/usr/bin/apt", "/usr/bin/apt-get", "/usr/bin/un
 _HELPER_ARGS = re.compile(r"^-I /usr/local/lib/edr-agent/edr-[a-z-]+( .*)?\Z")
 _HELPER_PYTHON = re.compile(r"^/usr/bin/python3(\.\d+)?\Z")
 _SYSTEMD = ("/usr/lib/systemd/systemd", "/lib/systemd/systemd", "/sbin/init", "/usr/sbin/init")
+# systemd starts every unit through its executor, which it runs from a descriptor it holds: Tetragon shows that
+# as /proc/self/fd/N, and as the parent of whatever the unit runs. Told from any other program run that way by
+# its arguments, and it counts only with systemd (or another executor) above it.
+_EXECUTOR = re.compile(r"^(/proc/self/fd/\d+|/usr/lib/systemd/systemd-executor)\Z")
+_EXECUTOR_ARGS = re.compile(r"^--deserialize \d+( |\Z)")
+
+# ---- expected callers (see expected_caller) ----------------------------------------------------------
+_UID_CALLS = ("__sys_setuid", "__sys_setreuid", "__sys_setresuid")
+_SUDO = ("/usr/bin/sudo", "/usr/lib/cargo/bin/sudo")          # the second is sudo-rs by its real path
+_SSHD = ("/usr/sbin/sshd", "/usr/lib/openssh/sshd-session", "/usr/lib/openssh/sshd-auth")
+_SSHD_GENERATOR = "/usr/lib/systemd/system-generators/sshd-socket-generator"
+_CRON = ("/usr/sbin/cron",)
+_JOURNALCTL = ("/usr/bin/journalctl", "/bin/journalctl")
+_VACUUM = re.compile(r"(^|\s)--vacuum-(size|time|files)\b")
+_LOGROTATE = "/usr/sbin/logrotate"
+_DISKGUARD_ARGS = "-I /usr/local/lib/edr-agent/edr-diskguard"
+_DISKGUARD_LOGROTATE = "-s /var/lib/edr-diskguard/logrotate.state "
+_WEB_BINARY = re.compile(r"nginx|php-fpm|php\d")               # as the hub's in_web_tree: never expected
+_LOGIN_UIDS = range(1000, 60000)                              # accounts of people; a system account has no use for sudo
 _COMPILED_VIEW = re.compile(r"^([0-9a-f]{32}|[0-9a-f]{40})\.php\Z")
 _KPROBE_LIKE = ("process_kprobe", "process_tracepoint", "process_uprobe", "process_lsm")
 
@@ -150,13 +174,114 @@ def load_ignores(path):
     return patterns
 
 
-def is_kit_helper(binary, args, uid, parent):
+def _from_systemd(parent, parent_args=""):
+    """systemd is the parent: itself, or its executor (the binary and its arguments, both)."""
+    return parent in _SYSTEMD or _is_executor(parent, parent_args)
+
+
+def _is_executor(binary, args):
+    return bool(_EXECUTOR.match(str(binary)) and _EXECUTOR_ARGS.match(" ".join(str(args).split())))
+
+
+def is_kit_helper(binary, args, uid, parent, parent_args=""):
     """The kit's own root helpers read .env as text and cannot be excluded by path in a policy (they run as
     `python3 -I /usr/local/lib/edr-agent/edr-NAME`). All four must hold, so a web user cannot hide behind the same
     argument string: python3, those arguments, uid 0 (protobuf JSON drops a zero, so a missing uid is 0) and systemd
-    as the parent."""
+    as the parent (or its executor, which is what Tetragon names as the parent where systemd has one)."""
     return bool(_HELPER_PYTHON.match(str(binary)) and _HELPER_ARGS.match(" ".join(str(args).split())) and
-                (uid if uid is not None else 0) == 0 and parent in _SYSTEMD)
+                (uid if uid is not None else 0) == 0 and _from_systemd(parent, parent_args))
+
+
+def _id(d, key):
+    """A uid from a process or its credentials. Protobuf JSON drops a zero, so a missing one is 0; anything that
+    is not a number is None."""
+    v = d.get(key, 0)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _real_uid(proc):
+    """The real uid the process was started with, or None when Tetragon sent no credentials (the kit turns
+    enable-process-cred on). Under sudo this is who called it: its effective uid is 0 from the start."""
+    cred = proc.get("process_credentials")
+    return _id(cred, "uid") if isinstance(cred, dict) else None
+
+
+def _started_as_root(proc):
+    """Every uid of the process was 0 when it was started: it has nothing to gain from a switch to uid 0."""
+    cred = proc.get("process_credentials")
+    return isinstance(cred, dict) and _id(proc, "uid") == 0 and all(_id(cred, k) == 0 for k in ("uid", "euid", "suid", "fsuid"))
+
+
+def _read_only(kargs):
+    """The access asked of a file was a read: the mask is there and has no MAY_WRITE (2) in it."""
+    for arg in kargs or []:
+        if isinstance(arg, dict) and "int_arg" in arg:
+            mask = arg["int_arg"]
+            return isinstance(mask, int) and not isinstance(mask, bool) and mask > 0 and not mask & 2
+    return False
+
+
+def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
+    """Which routine caller is behind a hit of an always-reported policy, or None: such a hit is rated LOW.
+
+    Every entry asks for the program, what started it and what it was started as; none goes by the program's
+    name alone. Nothing is expected from a web server's tree, a web user, or a binary with no file behind it.
+      sudo        sudo and the children it forks (the PAM password helper, then the command), called by root or
+                  by a person's account. The journal source reports the same use as auth.sudo.
+      sshd        an ssh login: sshd's own processes switching uid and reading /etc/shadow; the generator
+                  systemd runs to read sshd_config. The journal source reports the login as ssh.login.
+      cron        cron starting a job of root's.
+      systemd     systemd's executor starting a unit as root, and its PAM check for a user session.
+      root-fsuid  a program started as root setting its filesystem uid to 0, which it already is: every
+                  terminal program does this through ncurses (bash, less, htop).
+      journalctl  journalctl being started. A --vacuum is reported from its exec event (to_events).
+      kit-helper  the kit's root helpers reading the files they report on and writing the kit's own files, and
+                  the logrotate that edr-diskguard runs coming back from the log owner's uid.
+    """
+    binary, pbin = str(proc.get("binary", "")), str(parent.get("binary", ""))
+    args = " ".join(str(proc.get("arguments", "")).split())
+    pargs = " ".join(str(parent.get("arguments", "")).split())
+    if _fileless_path(binary) or _WEB_BINARY.search(binary) or _WEB_BINARY.search(pbin):
+        return None
+    real = _real_uid(proc)
+    if real is None or real in web_uids or _id(proc, "uid") in web_uids:
+        return None
+    root = _started_as_root(proc)
+    helper = root and is_kit_helper(binary, args, 0, pbin, pargs)
+    if policy == "privilege-escalation":
+        if binary in _SUDO and function in _UID_CALLS and (real == 0 or real in _LOGIN_UIDS):
+            return "sudo"
+        if not root:
+            return None
+        if binary in _SSHD and pbin in _SSHD:
+            return "sshd"
+        if binary in _CRON and pbin in _CRON and function in _UID_CALLS:
+            return "cron"
+        if _is_executor(binary, args) and _from_systemd(pbin, pargs):
+            return "systemd"
+        if (function == "security_task_fix_setuid" and binary == _LOGROTATE and args.startswith(_DISKGUARD_LOGROTATE)
+                and _HELPER_PYTHON.match(pbin) and pargs == _DISKGUARD_ARGS):
+            return "kit-helper"
+        if function == "__sys_setfsuid":
+            return "root-fsuid"
+    elif policy == "sensitive-files":
+        if not root or not _read_only(kargs):
+            return None
+        path = _first_path(kargs)
+        if binary in _SSHD and pbin in _SSHD and path == "/etc/shadow":
+            return "sshd"
+        if binary == _SSHD_GENERATOR and pbin in _SYSTEMD and path.startswith("/etc/ssh/sshd_config"):
+            return "sshd"
+        if _is_executor(binary, args) and _from_systemd(pbin, pargs) and path == "/etc/shadow":
+            return "systemd"
+        if helper:
+            return "kit-helper"
+    elif policy == "stack-tamper":
+        if function == "security_bprm_check":
+            return "journalctl" if _first_path(kargs) in _JOURNALCTL else None
+        if helper:
+            return "kit-helper"
+    return None
 
 
 def _fileless_path(binary):
@@ -300,7 +425,8 @@ class TetragonSource(Source):
         fileless = _fileless_path(binary) or policy == "fileless-exec"
         if kind_key == "process_exec":
             if not fileless:
-                return []                    # every other exec is the denylist's and the policies' business
+                # every other exec is the denylist's and the policies' business
+                return self._journal_vacuum(proc, parent, ts_ms)
             if _apt_run(k):
                 return []                    # a package upgrade replaced the file under a running program
             policy = "fileless-exec"
@@ -326,9 +452,14 @@ class TetragonSource(Source):
                 details["detail"] = detail_text
             if k.get("message"):
                 details["message"] = str(k["message"])
-        if policy == "env-read" and is_kit_helper(binary, args_text, proc.get("uid"), parent.get("binary", "")):
+        if policy == "env-read" and is_kit_helper(binary, args_text, proc.get("uid"), parent.get("binary", ""),
+                                                  parent.get("arguments", "")):
             return []
         sev = self._policy_specific(policy, sev, binary, path)
+        if kind_key != "process_exec" and not killed and not fileless and ev.sev_rank(sev) > ev.sev_rank("LOW"):
+            routine = expected_caller(policy, k.get("function_name"), proc, parent, k.get("args"), self.ctx.web_uids())
+            if routine:
+                sev, details["expected"] = "LOW", routine
         if policy == "monitor-kernel-modules" and k.get("function_name") == "do_init_module":
             taints = _module_taints(k.get("args"))
             if taints:
@@ -349,6 +480,23 @@ class TetragonSource(Source):
             pp["uid"] = uid
         return [ev.make_event("tetragon." + policy, "tetragon", sev, summary, details=details, ts_ms=ts_ms,
                               dst_ip=dst_ip, dst_port=dst_port, proc=pp)]
+
+    def _journal_vacuum(self, proc, parent, ts_ms):
+        """The exec of journalctl with --vacuum: journal files are removed. The stack-tamper policy logs every
+        start of journalctl and cannot see its arguments; the exec event has them."""
+        binary = proc.get("binary", "")
+        args_text = " ".join(str(proc.get("arguments", "")).split())
+        if binary not in _JOURNALCTL or not _VACUUM.search(args_text):
+            return []
+        summary = "stack-tamper exec %s %s" % (binary, args_text)
+        if parent.get("binary"):
+            summary += " <- %s" % parent["binary"]
+        pp = {"binary": binary, "args": args_text, "parent": parent.get("binary", "")}
+        if isinstance(proc.get("uid"), int):
+            pp["uid"] = proc["uid"]
+        return [ev.make_event("tetragon.stack-tamper", "tetragon", "HIGH", summary, ts_ms=ts_ms, proc=pp,
+                              details={"policy": "stack-tamper", "function": "process_exec",
+                                       "message": "journalctl was started with --vacuum: journal files are removed"})]
 
     def _policy_specific(self, policy, sev, binary, path):
         if policy == "web-write-code" and path:
