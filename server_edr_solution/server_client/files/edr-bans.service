@@ -14,7 +14,8 @@ Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-bans
 # Loading local bans at boot takes under 2 s; the timer applies feeds after boot
 TimeoutStartSec=10
-User=root
+# No User= line: root is the default. With User=root written out systemd calls setresuid(0,0,0) at every start,
+# which the privilege-escalation policy reports as CRITICAL (about 90 an hour from the timers alone).
 Group=edr-agent
 UMask=0027
 LogNamespace=edr

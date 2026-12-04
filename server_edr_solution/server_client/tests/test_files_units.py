@@ -110,6 +110,21 @@ class TestUnitFiles(unittest.TestCase):
         with open(os.path.join(AGENT, "edr-policy-check")) as f:
             self.assertIn("socket.socket(socket.AF_INET, socket.SOCK_SEQPACKET, 132)", f.read())
 
+    def test_no_root_unit_of_the_kit_names_its_user(self):
+        """User=root makes systemd call setresuid(0,0,0) before the helper runs: root to root, and still one CRITICAL
+        tetragon.privilege-escalation alert for every start of every timer (seen on a live host, to the second)."""
+        for path in SERVICES:
+            s = directives(read(os.path.basename(path)))
+            self.assertNotEqual(s.get(("Service", "User")), ["root"], os.path.basename(path))
+
+    def test_the_inventory_can_run_sshd_T(self):
+        """sshd -T calls setgroups as it starts; without the call in the filter it is killed and the sshd posture is unknown."""
+        s = directives(read("edr-inventory.service"))
+        self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service", "~@privileged @resources", "setgroups"])
+        self.assertNotIn("CAP_SETGID", s[("Service", "CapabilityBoundingSet")][0])
+        with open(os.path.join(AGENT, "edr-inventory")) as f:
+            self.assertIn('env.run(["sshd", "-T"])', f.read())
+
     def test_the_policy_check_does_not_name_its_user(self):
         """It runs the canary through setpriv: with User=root written out systemd 259 refuses that setresuid, and the canary reads as not killed."""
         s = directives(read("edr-policy-check.service"))
@@ -156,7 +171,7 @@ class TestUnitFiles(unittest.TestCase):
         self.assertEqual(s[("Service", "Nice")], ["19"])
         self.assertEqual(s[("Service", "IOSchedulingClass")], ["idle"])
         self.assertEqual(s[("Service", "RuntimeDirectoryPreserve")], ["yes"])
-        self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service", "~@privileged @resources"])
+        self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service", "~@privileged @resources", "setgroups"])
         for forbidden in ("ProtectKernelModules", "ProtectProc"):
             self.assertNotIn(("Service", forbidden), s)
 

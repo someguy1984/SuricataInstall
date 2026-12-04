@@ -1374,6 +1374,7 @@ link, cap at 1 MiB, read once, and stop the whole run at `TimeoutStartSec`. A fa
     ProtectHome=read-only                                      # panel sites under /home
     SystemCallFilter=@system-service
     SystemCallFilter=~@privileged @resources
+    SystemCallFilter=setgroups                                 # sshd -T calls it; refused for want of CAP_SETGID, not killed
     RuntimeDirectory=edr-inventory
     RuntimeDirectoryPreserve=yes                               # else removed when the oneshot exits
     StateDirectory=edr-inventory                               # 0700; the P3 web-root manifest

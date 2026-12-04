@@ -7,7 +7,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-home-net
-User=root
+# No User= line: root is the default. With User=root written out systemd calls setresuid(0,0,0) at every start,
+# which the privilege-escalation policy reports as CRITICAL (about 90 an hour from the timers alone).
 # One capability, for one directory: the Suricata package makes /etc/suricata suricata:suricata 0750, so root
 # without CAP_DAC_OVERRIDE cannot even read the old value there, and the unit failed at every timer run (first
 # install with Suricata in the mock). ProtectSystem=strict and ReadWritePaths below keep the writes to that directory.

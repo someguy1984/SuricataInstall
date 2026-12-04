@@ -13,7 +13,8 @@ RemainAfterExit=yes
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-dns-watch boot
 # The lock is removed by the pause, by edr-dns-watch and by break-glass, not by stopping this unit
 TimeoutStartSec=10
-User=root
+# No User= line: root is the default. With User=root written out systemd calls setresuid(0,0,0) at every start,
+# which the privilege-escalation policy reports as CRITICAL (about 90 an hour from the timers alone).
 Group=edr-agent
 UMask=0027
 LogNamespace=edr

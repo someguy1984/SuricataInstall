@@ -9,7 +9,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-inventory
-User=root
+# No User= line: root is the default. With User=root written out systemd calls setresuid(0,0,0) at every start,
+# which the privilege-escalation policy reports as CRITICAL (about 90 an hour from the timers alone).
 Group=edr-agent
 UMask=0027
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
@@ -18,6 +19,10 @@ IPAddressDeny=any
 ProtectHome=read-only
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# setgroups: `sshd -T` clears its groups as it starts. Killed for that call (SIGSYS), it printed nothing and the
+# posture fields sshd_password_auth and sshd_root_login stayed unknown. Let through, the call is refused for
+# want of CAP_SETGID and sshd carries on.
+SystemCallFilter=setgroups
 RuntimeDirectory=edr-inventory
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
