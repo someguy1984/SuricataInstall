@@ -372,10 +372,17 @@ else
     done
     # The token goes from the box to a root-only file through two pipes: it is never an argument
     TOKEN_PY='import json, sys; print(json.load(sys.stdin)["tokens"][0]["token"])'
-    if ! hubx edr-hub token create --name "$NAME" --ttl 1h --json | python3 -I -c "$TOKEN_PY" |
+    # After `edr-uninstall` and a second run the hub still holds this machine as a retired host, and refuses a new
+    # host of that name: the token is then made for that host, which enrolls it again under the same name
+    TOKEN_FOR=(--name "$NAME")
+    if hubx edr-hub host "$NAME" show >/dev/null 2>&1; then
+        echo "the hub already holds a host named $NAME (an earlier install of this machine): it is enrolled again"
+        TOKEN_FOR=(--for "$NAME")
+    fi
+    if ! hubx edr-hub token create "${TOKEN_FOR[@]}" --ttl 1h --json | python3 -I -c "$TOKEN_PY" |
             sudo sh -c 'umask 077; cat > "$1"' _ "$TOKEN_FILE"; then
         sudo rm -f "$TOKEN_FILE"
-        die "the hub made no token for $NAME (a host of that name may exist: docker exec $BOX edr-hub host list --all)"
+        die "the hub made no token for $NAME (see the hub's reason above; its hosts: docker exec $BOX edr-hub host list --all)"
     fi
     rc=0
     sudo edr-agent enroll --hub "$HUB_IP:$HUB_PORT" --token-file "$TOKEN_FILE" || rc=$?

@@ -213,6 +213,18 @@ class TestDropletId(TmpCase):
         self.assertEqual(self.out(), "mock-droplet-1\n")
         self.assertEqual(os.stat(self.root + "/run/edr-droplet-id").st_mode & 0o777, 0o640)
 
+    def test_seed_writes_into_the_file_it_has_and_never_swaps_in_a_new_one(self):
+        """The seed gives the file to group edr-agent and then fills it: a rename of a new file over it would leave it
+        root:root, and the agent could not read its own droplet id (edr-check: clone detection is blind)."""
+        self.put("/run/edr-droplet-id", "")
+        self.put("/var/lib/edr-agent/droplet-id", "mock-droplet-1\n")
+        before = os.stat(self.root + "/run/edr-droplet-id").st_ino
+        rc, out, err = self.seed()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.out(), "mock-droplet-1\n")
+        self.assertEqual(os.stat(self.root + "/run/edr-droplet-id").st_ino, before)
+        self.assertFalse(os.path.exists(self.root + "/run/edr-droplet-id.tmp"))
+
     def test_seed_with_nothing_stored_leaves_an_empty_file(self):
         rc, out, err = self.seed()
         self.assertEqual(rc, 0, err)

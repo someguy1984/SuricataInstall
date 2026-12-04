@@ -9,14 +9,17 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-policy-check
-User=root
+# No User= line: root is the default. With User=root written out, systemd 259 (Ubuntu 26.04) refuses the canary's
+# setpriv (setresuid: Operation not permitted) once NoNewPrivileges and any seccomp setting are also on.
 Group=edr-agent
 UMask=0027
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any
 ProtectHome=yes
-SystemCallFilter=@system-service
+# bpf: tetra makes one bpf() call as it starts (seen with v1.7.1 on Linux 7.0) and a filter without it kills tetra with
+# SIGSYS, so every policy reads as missing. The capability set below still refuses the call itself.
+SystemCallFilter=@system-service bpf
 RuntimeDirectory=edr-policy-check
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

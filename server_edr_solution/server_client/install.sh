@@ -1509,7 +1509,7 @@ DROPIN
 try:
     print(len(json.load(sys.stdin).get("policies", [])))
 except ValueError:
-    print(0)' || echo 0)
+    print(0)' || true)
         [[ ${got:-0} -ge $want ]] && break
         sleep 1
     done

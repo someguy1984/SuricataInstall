@@ -120,6 +120,18 @@ class TestShellRun(Tmp):
         self.assertIn("SKIP [dns] lockdown = off: the DNS lock checks are skipped", r.stdout)
         self.assertEqual([c for c in self.stub_calls() if c.startswith("dnscrypt-proxy")], [])
 
+    def test_run_through_the_installed_symlink_it_still_finds_the_agent(self):
+        """install.sh links /usr/local/sbin/edr-check to check.sh: the agent is beside the target, never beside the link."""
+        self.write(self.paths.local_conf, "[dns]\nlockdown = off\n[kit]\nweb = off\n", 0o640)
+        sbin = os.path.join(self.root, "sbin")
+        os.makedirs(sbin)
+        link = os.path.join(sbin, "edr-check")
+        os.symlink(CHECK_SH, link)
+        env = {"PATH": self.bin, "EDR_AGENT_ROOT": self.root, "HOME": self.root}
+        r = subprocess.run(["/bin/bash", link, "--local"], capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
+        self.assertNotIn("checks could not run", r.stdout, r.stdout + r.stderr)
+        self.assertNotIn("can't open file", r.stdout + r.stderr)
+
     def test_the_toml_path_is_the_same_in_check_install_and_the_drop_in(self):
         with open(CHECK_SH) as f:
             in_check = set(re.findall(r"dnscrypt-proxy -check -config (\S+)", f.read()))

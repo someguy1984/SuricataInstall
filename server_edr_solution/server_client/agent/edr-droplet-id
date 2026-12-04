@@ -216,13 +216,15 @@ def fetch(addr, timeout):
     return text if re.fullmatch(r"[0-9]{1,20}", text) else None
 
 
-def write_id(path, text):
-    """Atomically when the directory is writable; in place when only the file itself is (the unit binds that one file)."""
-    try:
-        atomic_write(path, text, 0o640)
-        return
-    except OSError:
-        pass
+def write_id(path, text, in_place=False):
+    """Atomically when the directory is writable; in place when only the file itself is (the unit binds that one file),
+    or when the caller must keep the file it has (the seed: a new file would be root:root, which the agent cannot read)."""
+    if not in_place:
+        try:
+            atomic_write(path, text, 0o640)
+            return
+        except OSError:
+            pass
     fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         os.write(fd, text.encode("ascii"))
@@ -259,7 +261,7 @@ def seed(env):
     if not stored:
         return 0
     try:
-        write_id(out, stored + "\n")
+        write_id(out, stored + "\n", in_place=True)   # the file made above keeps its group
     except OSError as e:
         env.log("cannot write %s: %s" % (OUT, clean(e, 80)))
         return 1

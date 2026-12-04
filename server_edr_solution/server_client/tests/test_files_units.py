@@ -95,6 +95,18 @@ class TestUnitFiles(unittest.TestCase):
             self.assertRegex(exec_start[0], r"^/usr/bin/python3 -I /usr/local/lib/edr-agent/%s( [a-z-]+)?$" % name)
         self.assertEqual(directives(read("edr-dnslock.service"))[("Service", "ExecStart")], ["/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-dns-watch boot"])
 
+    def test_the_policy_check_may_call_bpf_or_tetra_dies(self):
+        """tetra calls bpf() as it starts: under a bare @system-service it is killed and the helper sees no policy at all."""
+        s = directives(read("edr-policy-check.service"))
+        self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service bpf"])
+        self.assertEqual(s[("Service", "CapabilityBoundingSet")], ["CAP_SETUID CAP_SETGID"])
+
+    def test_the_policy_check_does_not_name_its_user(self):
+        """It runs the canary through setpriv: with User=root written out systemd 259 refuses that setresuid, and the canary reads as not killed."""
+        s = directives(read("edr-policy-check.service"))
+        self.assertNotIn(("Service", "User"), s)
+        self.assertEqual(s[("Service", "Group")], ["edr-agent"])
+
     def test_bans_units_follow_the_plan(self):
         s = directives(read("edr-bans.service"))
         self.assertEqual(s[("Service", "TimeoutStartSec")], ["10"])

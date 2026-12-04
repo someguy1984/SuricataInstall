@@ -16,7 +16,8 @@
 # need the live system: systemctl, nft, ss, tetra, dnscrypt-proxy, setpriv.
 set -uo pipefail
 
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# readlink: the installed name /usr/local/sbin/edr-check is a symlink, and the agent is beside the file it points to
+DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 if [[ -f $DIR/edr-agent.py ]]; then
 	AGENT_PY="$DIR/edr-agent.py"
 else
