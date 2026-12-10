@@ -585,9 +585,11 @@ reason text names another host. The heartbeat carries `policy_rev_applied` (the 
 Installed with the laptop kit's machinery (`tetragon/local_install.sh`, `tetragon/config.sh`); server policies live
 in `server_client/tetragon/policies/`. BTF must be present (`/sys/kernel/btf/vmlinux`).
 
-**Version.** The pin is v1.7.1 (2026-08-25), checksums in `config.sh`. It loads kprobe policies on kernel 7.0;
-enforcement is proved only by the VM canaries (§11) on 24.04 (6.8 GA, HWE) and 26.04. v1.8.0 (2026-10-30) is a large
-release and is not adopted. A newer release is adopted by changing the version and all checksums together, passing the
+**Version.** The pin is v1.8.0 (2026-10-30), the same as the laptop kit (`tetragon/config.sh`), whose checksum
+`install.sh` carries. Adopted 2026-12-10 to run one version everywhere; v1.7.1 (2026-08-25) was the pin before. The
+VM canary matrix (§11: 24.04 6.8 GA and HWE, 26.04) was passed on v1.7.1 and has to be run again on v1.8.0; until then
+enforcement on v1.8.0 is proved only where its canary has passed. The facts below and the comments that name v1.7.1 were
+recorded on that release. A newer release is adopted by changing the version and all checksums together, passing the
 whole VM matrix, and shipping the pin in a kit release (§15). Never use `--keep-sensors-on-exit` (it breaks fail-open).
 Policies hook `security_*` kprobes and `tcp_connect`, never `lsmhooks:` (24.04's default LSM list has no `bpf`).
 
@@ -1921,7 +1923,9 @@ command (§5). With no `--hub` the agent stays in **local mode** (§4.7); `edr-a
 php-fpm or the database, and runs under `Nice=19`, idle I/O and `CPUWeight=20`. The `policy-rc.d` keeps Suricata and dnscrypt-proxy from starting on a stock config; each starts once its own step is done. If `MemAvailable` is under the memory guard (§4.1) when step 4 would
 test the rules, Suricata is left installed and stopped with a WARN, and a re-run finishes it.
 
-**A re-run** reads the manifest and `local.conf` and skips finished steps; an interrupted session is offered `--rollback`
+**A re-run** reads the manifest and `local.conf` and skips finished steps that are still true, but only from the same
+tree (its `MANIFEST.sha256` equals the installed one). A tarball rebuilt at the same version is run whole, as an
+upgrade, so the agent and Tetragon are restarted on the new code. An interrupted session is offered `--rollback`
 or resume. Files the operator edited (hash differs from the manifest) are left and the new copy is written as `.new`. A newer `VERSION` is an upgrade, an older one is refused without `--force`
 (§15). `local.conf`, identity, `host-id`, the spool and the tuning files are never touched.
 

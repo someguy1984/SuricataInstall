@@ -41,6 +41,14 @@ class TestShell(unittest.TestCase):
             self.assertIn("usage:", err)
             self.assertEqual(out, "")
 
+    def test_the_running_tetragon_version_is_asked_of_the_server(self):
+        # Without --server, tetra prints only "CLI version: ..." (v1.7.1 and v1.8.0 alike), so the pin check always
+        # warned "not at the pinned version (unknown)". With it, tetra also prints "Server version: v1.8.0".
+        with open(CHECK_SH) as f:
+            src = f.read()
+        self.assertIn("running=$(tetra version --server 2>/dev/null | grep -i 'server' | head -n 1 || true)", src)
+        self.assertNotRegex(src, r"tetra version(?! --server)")
+
     def test_help_exits_0(self):
         code, out, err = self.run_sh("--help")
         self.assertEqual(code, 0)

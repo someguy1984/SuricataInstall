@@ -39,8 +39,8 @@ STATE_A=/var/lib/edr-agent
 STATE_I=/var/lib/edr-install
 ETC_A=/etc/edr-agent
 ETC_DNS=/etc/edr-dns
-TETRAGON_VERSION=v1.7.1
-TETRAGON_SHA256_amd64=2f36a7bbb2b3d77a011383a01c8f804fe7761d934a76ff2fdf99ebad6f3e89ae
+TETRAGON_VERSION=v1.8.0
+TETRAGON_SHA256_amd64=e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59
 PPA=ppa:oisf/suricata-stable
 MIN_RAM_KB=$((2000 * 1024))
 MIN_RAM_LITE_KB=$((900 * 1024))
@@ -1861,9 +1861,31 @@ do_enroll() {
 }
 
 # ---- a re-run: which finished steps are still true ----------------------------------------------------------------------------
+same_tree() {   # the kit being installed is the tree already in place, file for file
+    [[ -f $SRC/MANIFEST.sha256 ]] && cmp -s "$SRC/MANIFEST.sha256" "$LIB/MANIFEST.sha256"
+}
+
+# A re-run of the same version skips the steps that are still true, but only from the same tree. A tarball rebuilt at
+# the same version (new code, same VERSION) is staged again by step 2, and the later steps render from that tree
+# (Suricata's configuration, the Tetragon policies, the units) or run it (edr-agent): skipped, the running agent and
+# Tetragon would keep the old code while the tree on disk is the new one. Such a re-run runs every step, as an upgrade does.
+rerun_skips() {
+    local n
+    if ! same_tree; then
+        echo "The tree differs from the one installed at this version: every step runs, as in an upgrade"
+        return 0
+    fi
+    for n in 2 3 4 5 6 7 8 9; do
+        if step_satisfied "$n"; then
+            STEPS_DONE=$STEPS_DONE,$n
+            echo "Step $n: $(step_title "$n"): finished earlier and still true: skipped"
+        fi
+    done
+}
+
 step_satisfied() {   # step_satisfied N : only used for a re-run of the same version, whose last session was confirmed
     case $1 in
-        2) [[ -f $SRC/MANIFEST.sha256 ]] && cmp -s "$SRC/MANIFEST.sha256" "$LIB/MANIFEST.sha256" && [[ -f $ETC_A/local.conf ]] ;;
+        2) same_tree && [[ -f $ETC_A/local.conf ]] ;;
         3) pkg_installed python3 && pkg_installed nftables && { [[ $WANT_SURICATA -eq 0 ]] || pkg_installed suricata; } && { [[ $WANT_DNS -eq 0 ]] || pkg_installed dnscrypt-proxy; } ;;
         4) [[ $WANT_SURICATA -eq 0 ]] || { systemctl is-active --quiet suricata.service && [[ -f /etc/systemd/system/suricata.service.d/override.conf ]]; } ;;
         5) nft -t list table inet edr >/dev/null 2>&1 && systemctl is-enabled --quiet edr-bans.path 2>/dev/null ;;
@@ -1983,13 +2005,7 @@ make_state_dir
 manifest_flush running
 
 if [[ $RERUN_SAME -eq 1 ]]; then
-    # a re-run of the same version skips the steps that are still true
-    for n in 2 3 4 5 6 7 8 9; do
-        if step_satisfied "$n"; then
-            STEPS_DONE=$STEPS_DONE,$n
-            echo "Step $n: $(step_title "$n"): finished earlier and still true: skipped"
-        fi
-    done
+    rerun_skips
     manifest_flush running
 fi
 

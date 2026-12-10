@@ -236,7 +236,7 @@ class TestPlan(RootCase):
             self.assertRegex(out, r"==> Step %d: " % n)
         for need in ("/etc/suricata/drop.conf", "/etc/suricata/disable.conf", "/etc/systemd/system/suricata.service.d/override.conf",
                      "/etc/sysctl.d/90-edr-conntrack.conf", "/etc/modules-load.d/edr-conntrack.conf", "/etc/systemd/system/tetragon.service.d/50-edr-check.conf",
-                     "/etc/systemd/system/edr-policy-check.timer", "/usr/libexec/edr/canary", "2fa" if False else "Tetragon v1.7.1",
+                     "/etc/systemd/system/edr-policy-check.timer", "/usr/libexec/edr/canary", "2fa" if False else "Tetragon v1.8.0",
                      "/etc/apt/preferences.d/suricata-8", "policy-rc.d", "edr-rules-update.timer", "/etc/edr-dns", "edr-dns.nft",
                      "table   inet edr", "never falls back"):
             self.assertIn(need, out, need)
@@ -473,6 +473,45 @@ seed_local_conf
         self.assertEqual(os.stat(lc).st_mode & 0o7777, 0o640)
         self.assertEqual(self.calls(), ["chown root:edr-agent %s" % lc])
         self.assertIn("never rewritten", r.stdout)
+
+    # -- which steps a re-run of the same version skips
+    def rerun(self, installed, kit):
+        for d, text_ in (("lib", installed), ("src", kit)):
+            os.makedirs(os.path.join(self.base, d), exist_ok=True)
+            if text_ is not None:
+                with open(os.path.join(self.base, d, "MANIFEST.sha256"), "w") as f:
+                    f.write(text_)
+        return self.run_fn(["same_tree", "rerun_skips"], '''
+SRC=$BASE/src LIB=$BASE/lib STEPS_DONE=1
+step_satisfied() { true; }                       # every step looks done: the agent and Tetragon are running
+step_title() { echo "title $1"; }
+rerun_skips
+echo "STEPS_DONE=$STEPS_DONE"
+''')
+
+    def test_a_rerun_from_the_same_tree_skips_the_steps_still_true(self):
+        r = self.rerun("a  agent/x.py\n", "a  agent/x.py\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("STEPS_DONE=1,2,3,4,5,6,7,8,9", r.stdout)
+        self.assertIn("Step 9: title 9: finished earlier and still true: skipped", r.stdout)
+
+    def test_a_rerun_with_a_rebuilt_tree_runs_every_step(self):
+        # Seen on the test box: a tarball rebuilt at 0.1.0 with a new sources/tetragon.py was staged by step 2, but
+        # step 9 counted as done because edr-agent was active, and the agent kept running the old code.
+        for installed, kit in (("a  agent/x.py\n", "b  agent/x.py\n"), ("a  agent/x.py\n", None), (None, "a  agent/x.py\n")):
+            r = self.rerun(installed, kit)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("STEPS_DONE=1\n", r.stdout, (installed, kit))
+            self.assertNotIn("skipped", r.stdout)
+            self.assertIn("every step runs", r.stdout)
+            shutil.rmtree(os.path.join(self.base, "lib"))
+            shutil.rmtree(os.path.join(self.base, "src"))
+
+    def test_step_2_is_still_true_only_from_the_same_tree(self):
+        body = function_body(text(), "step_satisfied")
+        self.assertIn("2) same_tree && [[ -f $ETC_A/local.conf ]] ;;", body)
+        top = text().split("if [[ $RERUN_SAME -eq 1 ]]; then\n", 1)[1].split("fi\n", 1)[0]
+        self.assertEqual(top, "    rerun_skips\n    manifest_flush running\n")
 
     # -- the DNS step on a host whose resolv.conf is not the resolved stub
     def dns_step(self, resolv_target, lockdown, locked="0"):

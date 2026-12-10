@@ -280,7 +280,7 @@ else
 		pin=$(sed -n 's/^[[:space:]]*TETRAGON_VERSION=\(.*\)$/\1/p;s/^[[:space:]]*: "\${TETRAGON_VERSION:=\(.*\)}"$/\1/p' "$DIR/tetragon/config.sh" | head -n 1 | tr -d '"v')
 	fi
 	if have tetra; then
-		running=$(tetra version 2>/dev/null | grep -i 'server' | head -n 1 || true)
+		running=$(tetra version --server 2>/dev/null | grep -i 'server' | head -n 1 || true)
 		if [[ -n $pin ]]; then
 			if [[ $running == *"$pin"* ]]; then pass "Tetragon runs the pinned version $pin"; else warn "Tetragon is not at the pinned version $pin (${running:-unknown})"; fi
 		fi
