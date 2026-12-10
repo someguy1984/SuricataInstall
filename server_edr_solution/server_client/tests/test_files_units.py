@@ -229,7 +229,7 @@ class TestUnitFiles(unittest.TestCase):
     def test_agent_unit_is_the_sandbox_block_of_the_plan(self):
         s = directives(read("edr-agent.service"))
         one = {"Type": "notify", "NotifyAccess": "main", "WatchdogSec": "90", "Restart": "always", "RestartSec": "5",
-               "ExecStop": "/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py shutdown-notice", "TimeoutStopSec": "5",
+               "ExecStop": "/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py shutdown-notice", "TimeoutStopSec": "15",
                "ExecStart": "/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py", "User": "edr-agent",
                "SupplementaryGroups": "suricata adm", "CapabilityBoundingSet": "", "NoNewPrivileges": "yes", "ProtectSystem": "strict",
                "ProtectHome": "yes", "ProtectProc": "invisible", "PrivateTmp": "yes", "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX",
@@ -244,7 +244,8 @@ class TestUnitFiles(unittest.TestCase):
         for k, v in one.items():
             self.assertEqual(s[("Service", k)], [v], k)
         self.assertEqual(s[("Service", "SystemCallFilter")], ["@system-service", "~@privileged @resources"])
-        self.assertEqual(s[("Unit", "After")], ["network-online.target edr-droplet-id.service"])
+        # the namespace journal is stopped after the agent at shutdown, or its last lines are lost (and it exits 120)
+        self.assertEqual(s[("Unit", "After")], ["network-online.target edr-droplet-id.service systemd-journald@edr.service"])
         self.assertEqual(s[("Unit", "Wants")], ["edr-droplet-id.service"])
         self.assertNotIn(("Service", "IPAddressAllow"), s)           # the root-written drop-in holds the hub addresses
         # a rehome killed in step 7 is finished by root before the next start (PLAN 5); "-" so a failure never stops the agent

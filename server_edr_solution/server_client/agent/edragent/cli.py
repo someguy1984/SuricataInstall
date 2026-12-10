@@ -16,6 +16,7 @@ from . import config as cfgmod
 from . import event as evmod
 from . import heartbeat
 from .paths import Paths
+from .stopping import system_stopping
 
 EXIT_OK, EXIT_WARN, EXIT_FAIL, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2, 3, 64
 SUMMARY_FRESH_S = 180
@@ -216,23 +217,6 @@ def cmd_collect(args, paths=None):
 
 
 # ---- shutdown notice ------------------------------------------------------------------------------------
-def system_stopping(runner=subprocess.run):
-    """True when the system is shutting down or a reboot job is queued, so a plain restart is not announced."""
-    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
-    try:
-        p = runner(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=2, check=False, env=env)
-        if (p.stdout or "").strip() == "stopping":
-            return True
-        p = runner(["systemctl", "list-jobs", "--no-legend", "--no-pager"], capture_output=True, text=True, timeout=2,
-                   check=False, env=env)
-        for line in (p.stdout or "").splitlines():
-            if any(t in line for t in ("reboot.target", "poweroff.target", "halt.target", "shutdown.target", "kexec.target")):
-                return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return False
-
-
 class _NullEngine:
     """What the uplink asks a ban engine for in a heartbeat, for the stop hook, which has no ban engine of its own."""
 

@@ -1,4 +1,6 @@
+import contextlib
 import gzip
+import io
 import json
 import os
 import shutil
@@ -633,14 +635,28 @@ class TestStopHookAndHeartbeatMerge(UplinkCase):
         u = ul.Uplink({}, self.p, NullEngine(), hb_fn)
         self.uplinks.append(u)
         t0 = time.time()
-        u.stop(True)
+        err_ = io.StringIO()
+        with contextlib.redirect_stderr(err_):
+            u.stop(True)
         self.assertLess(time.time() - t0, 4)
+        self.assertEqual(err_.getvalue(), "")                   # sent: nothing to say
         self.assertEqual(len(self.hubs.heartbeats), 1)
         hb = self.hubs.heartbeats[0]
         self.assertIs(hb["shutdown"], True)
         self.assertEqual(hb["policy_rev_applied"], "0123456789abcdef")
         self.assertEqual(hb["droplet_id"], "424242")
         self.assertFalse(os.path.exists(self.p.spool_dir))
+
+    def test_a_shutdown_notice_that_cannot_be_sent_says_so(self):
+        # Seen on the ThinkPad: the hub went down with the machine and the stop hook left no trace of the failure.
+        self.enroll_files()
+        self.hubs.stop()
+        u = ul.Uplink({}, self.p, self.engine, hb_fn)
+        self.uplinks.append(u)
+        err_ = io.StringIO()
+        with contextlib.redirect_stderr(err_):
+            u.stop(True)
+        self.assertRegex(err_.getvalue(), r"^edr-agent: shutdown notice not sent: [\w.-]+\n\Z")
 
 
 class TestNewGeneration(UplinkCase):

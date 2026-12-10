@@ -9,6 +9,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+if __name__ == "__main__" and sys.argv[1:] == ["shutdown-notice"]:
+    # The unit's stop hook shares the agent's CPUQuota=10%: on a plain restart, answer before the package is imported
+    # (which alone took it past TimeoutStopSec). A shutdown goes on to cli, which asks again and sends the notice.
+    from edragent.stopping import system_stopping  # noqa: E402
+    if not system_stopping():
+        sys.exit(0)
+
 from edragent import cli  # noqa: E402
 
 if __name__ == "__main__":

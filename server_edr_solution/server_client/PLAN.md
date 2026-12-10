@@ -1224,15 +1224,22 @@ the hub's settings view shows `local_conf_sha256` and the policy modes.
 **Shutdown notice.** On system shutdown the agent's stop hook (`ExecStop`) sends one heartbeat with
 `"shutdown": true` (2 s timeout) **only** if `systemctl is-system-running` reports `stopping` or a reboot job is
 queued, so a plain restart is not announced. That one `systemctl` exec at stop is accepted. The
-unit is `After=network-online.target`, so it stops before the network, and `ExecStop=` with `TimeoutStopSec=5` makes
-systemd wait for the notice. The hub reads "notice, then a new `boot_id`
-within 10 minutes" as a planned reboot (hub §4). Confirm in the VM test that the notice leaves in time.
+unit is `After=network-online.target`, so it stops before the network, and `ExecStop=` with `TimeoutStopSec=15` makes
+systemd wait for the notice. The hook runs in the agent's cgroup and shares its `CPUQuota=10%`: measured on the
+ThinkPad (2026-12-10), Python's start and the package's imports took it past the earlier `TimeoutStopSec=5` on every
+plain restart (0.13 s uncapped), so `edr-agent.py` asks `edragent.stopping` before it imports the rest and a restart
+ends at once. The 15 s leave the shutdown path room for its imports, the TLS handshake and the 2 s send. The hub reads
+"notice, then a new `boot_id` within 10 minutes" as a planned reboot (hub §4). A notice that cannot be sent is said on
+stderr (`shutdown notice not sent: CODE`). In the one-machine trial (`install_local_hub_docker_and_client.sh`) the hub
+runs in the user's rootless Docker, which stops with the machine before the hook can send: there a reboot always reads
+as unplanned (a MEDIUM "no shutdown notice" finding). A real hub is its own droplet and is not affected.
 
 **Sandbox** (`edr-agent.service`; 1.2 in `systemd-analyze security` against 3.1 for a plain unit, tested with systemd
 259; every directive exists in systemd 255 on 24.04)
 
     [Unit]
-    After=network-online.target edr-droplet-id.service   # the droplet id is read by that root oneshot (§4.6)
+    After=network-online.target edr-droplet-id.service systemd-journald@edr.service   # the droplet id is read by that root
+                                    # oneshot (§4.6); the edr journal stops after the agent, or its last lines are lost
     Wants=edr-droplet-id.service
     StartLimitIntervalSec=0
     [Service]
@@ -1243,7 +1250,7 @@ within 10 minutes" as a planned reboot (hub §4). Confirm in the VM test that th
     RestartSec=5
     ExecStartPre=-+/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py rehome-resume   # root: finishes a rehome killed in step 7 (§5)
     ExecStop=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py shutdown-notice
-    TimeoutStopSec=5
+    TimeoutStopSec=15
     ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py
     User=edr-agent
     SupplementaryGroups=suricata adm          # eve.json, nginx logs, journal

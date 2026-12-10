@@ -501,6 +501,53 @@ class TestShutdownNotice(CliCase):
         self.assertIs(ups[0].stopped, True)
         self.assertEqual(ups[0].heartbeat_fn()["agent_version"], "0.1.0")
 
+    def entry(self, stdout):
+        """Run edr-agent.py shutdown-notice in a fresh interpreter with systemctl answering `stdout`; report whether
+        it left before importing edragent.cli, and how often systemctl was asked."""
+        import subprocess
+        entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__))), "edr-agent.py")
+        prog = """
+import runpy, subprocess, sys
+asked = []
+class P:
+    returncode = 0
+    stderr = ""
+    stdout = %r
+def fake(argv, **kw):
+    asked.append(argv[1] + ("+cli" if "edragent.cli" in sys.modules else ""))
+    return P()
+subprocess.run = fake
+sys.argv = [%r, "shutdown-notice"]
+try:
+    runpy.run_path(%r, run_name="__main__")
+    code = None
+except SystemExit as e:
+    code = e.code
+print(code, "edragent.cli" in sys.modules, ",".join(asked), file=sys.__stdout__)
+""" % (stdout, entry, entry)
+        p = subprocess.run([sys.executable, "-I", "-c", prog], capture_output=True, text=True, timeout=60,
+                           env={"PATH": "/usr/bin:/bin", "EDR_AGENT_ROOT": self.root})
+        return p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "", p.stderr
+
+    def test_the_stop_hook_answers_a_restart_before_the_package_is_imported(self):
+        # Under the unit's CPUQuota=10%, importing the package took the hook past TimeoutStopSec (seen on the ThinkPad).
+        out, err = self.entry("running\n")
+        self.assertEqual(out, "0 False is-system-running,list-jobs", err)
+
+    def test_the_stop_hook_goes_on_to_the_notice_on_a_shutdown(self):
+        out, err = self.entry("stopping\n")
+        # the entry asked before importing cli; cli then asked again and tried to send (no identity here: not sent)
+        self.assertEqual(out, "0 True is-system-running,is-system-running+cli", err)
+
+    def test_the_stop_check_imports_only_the_standard_library(self):
+        import ast
+        with open(os.path.join(os.path.dirname(os.path.abspath(cli.__file__)), "stopping.py")) as f:
+            tree = ast.parse(f.read())
+        names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        names |= {n.module or "." for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        self.assertEqual(names, {"subprocess"})
+        self.assertIs(cli.system_stopping, __import__("edragent.stopping", fromlist=["x"]).system_stopping)
+
     def test_a_failing_uplink_does_not_hold_up_the_shutdown(self):
         def factory(*a):
             raise RuntimeError("no network")

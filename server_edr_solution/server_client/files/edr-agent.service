@@ -6,7 +6,10 @@
 # if it does not. Every directive here exists in systemd 255 (Ubuntu 24.04).
 [Unit]
 Description=EDR agent (reads Suricata, Tetragon, nginx and journal; sends telemetry to the hub)
-After=network-online.target edr-droplet-id.service
+# systemd-journald@edr.service: LogNamespace= orders the unit after the namespace's sockets only, so at shutdown the
+# namespace's journald stopped before the agent (seen on the ThinkPad): the stop hook's and the agent's last lines
+# were lost and the agent exited 120 (its stdout gone). Ordered after it, the journal stops once the agent has.
+After=network-online.target edr-droplet-id.service systemd-journald@edr.service
 Wants=edr-droplet-id.service
 StartLimitIntervalSec=0
 
@@ -20,7 +23,7 @@ RestartSec=5
 # (client PLAN section 5). The "-" lets the agent start whatever it prints: the website always wins.
 ExecStartPre=-+/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py rehome-resume
 ExecStop=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py shutdown-notice
-TimeoutStopSec=5
+TimeoutStopSec=15
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-agent.py
 User=edr-agent
 SupplementaryGroups=suricata adm

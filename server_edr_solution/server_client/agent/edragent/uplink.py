@@ -13,6 +13,7 @@ the agent runs is noticed within a few seconds.
 import json
 import os
 import random
+import sys
 import threading
 import time
 
@@ -671,10 +672,13 @@ class Uplink:
         if shutdown and ident is not None and not self._blocked(self.clock()):
             try:
                 hb = self._build_hb(shutdown=True)
-                self.client.call("heartbeat", "POST", "/v1/heartbeat", body=tr.json_body(hb),
-                                 headers={"Content-Type": "application/json"}, total_s=2.0)
-            except Exception:
-                pass
+                _, oc = self.client.call("heartbeat", "POST", "/v1/heartbeat", body=tr.json_body(hb),
+                                         headers={"Content-Type": "application/json"}, total_s=2.0)
+                failed = None if oc.action == tr.OK else (oc.code or oc.action)
+            except Exception as exc:
+                failed = type(exc).__name__
+            if failed:                                # best effort, but said: the hub will read the reboot as unplanned
+                sys.stderr.write("edr-agent: shutdown notice not sent: %s\n" % failed)
         if self.spool is not None:
             self.spool.close()
         flush = getattr(self.engine, "flush", None)
