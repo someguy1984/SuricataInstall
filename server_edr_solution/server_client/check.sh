@@ -214,16 +214,21 @@ if phase_ge P1b; then
 		else
 			warn "edr-ban-sids.txt is missing: Suricata bans have no signature list"
 		fi
-		if [[ -r /var/log/suricata/suricata.log ]] && tail -n 400 /var/log/suricata/suricata.log 2>/dev/null | grep -qi 'offloading'; then
+		# the running engine logs to the journal (its sandbox cannot open suricata.log, which only test runs wrote)
+		if journalctl -u suricata.service -b -o cat --no-pager 2>/dev/null | tail -n 400 | grep -qi 'offloading'; then
 			warn "Suricata logged an offloading warning: check ethtool -k on the capture interface"
 		fi
 		if have suricata; then
 			if "$DIR/files/edr-rules-update" guard >/dev/null 2>&1 || [[ ! -x $DIR/files/edr-rules-update ]]; then
-				if have systemd-run && systemd-run --quiet --wait --pipe --collect -p MemoryMax=900M -p Nice=19 -- suricata -T -c "$SURICATA_YAML" >/dev/null 2>&1; then
+				# its own log directory and no command socket, as install.sh tests: the test runs beside the live engine
+				tdir=$(mktemp -d)
+				if have systemd-run && systemd-run --quiet --wait --pipe --collect -p MemoryMax=900M -p Nice=19 -- \
+					suricata -T -c "$SURICATA_YAML" -l "$tdir" --set unix-command.enabled=no >/dev/null 2>&1; then
 					pass "the kit's Suricata configuration passes suricata -T (under a 900 MB memory limit)"
 				else
 					fail "suricata -T rejects the kit's configuration (or ran out of its 900 MB limit)"
 				fi
+				rm -rf "$tdir"
 			else
 				warn "suricata -T was not run: memory is short (the update guard refused)"
 			fi

@@ -49,6 +49,17 @@ class TestShell(unittest.TestCase):
         self.assertIn("running=$(tetra version --server 2>/dev/null | grep -i 'server' | head -n 1 || true)", src)
         self.assertNotRegex(src, r"tetra version(?! --server)")
 
+    def test_the_suricata_test_run_keeps_off_the_live_engines_files(self):
+        # A test engine on the live log directory and command socket removed the running engine's socket (and wrote
+        # root's suricata.log there): it gets its own directory and no socket, as in install.sh.
+        with open(CHECK_SH) as f:
+            src = f.read()
+        calls = re.findall(r"suricata -T -c [^\n]*", src.replace("\\\n", " "))
+        self.assertTrue(calls)
+        for c in calls:
+            self.assertIn('-l "$tdir" --set unix-command.enabled=no', c)
+        self.assertNotIn("/var/log/suricata/suricata.log", src)
+
     def test_help_exits_0(self):
         code, out, err = self.run_sh("--help")
         self.assertEqual(code, 0)

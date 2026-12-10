@@ -201,7 +201,7 @@ them only on a clean exit. That slows nginx's send path, and SIGKILL, an OOM kil
 reboot. `capture.disable-offloading: false` leaves the NIC alone, so a crash changes nothing: throughput wins over
 reassembly fidelity. Checksum checks stay off (virtio TX offload makes captured egress packets look bad). GRO
 super-packets can confuse `dsize` rules; the VM test checks the kept rules. Confirm the key on the pinned 8.x; if it is
-ignored, add an `ExecStopPost` restoring the saved `ethtool -k`. `check.sh` WARNs on the offloading warning in the log;
+ignored, add an `ExecStopPost` restoring the saved `ethtool -k`. `check.sh` WARNs on the offloading warning in Suricata's journal (the sandboxed engine cannot open `suricata.log`);
 a chaos test compares `ethtool -k` before install, while running and after `kill -9`. The af-packet block (`tpacket-v3`,
 `cluster-id`, `ring-size`, `block-size`, `mmap-locked`) has never run here: test it in the VM (`mmap-locked: no` if it fails).
 
@@ -237,6 +237,13 @@ key). Later, not v1: a `bpf-filter` dropping server-to-client 443 (one-sided flo
     Restart=on-failure
     RestartSec=30
 
+- **Reload and stop.** `ExecReload=` then `ExecReload=+/bin/kill -USR2 $MAINPID`: the packaged line runs in the bounding
+  set above, which has no `CAP_KILL`, so root could not signal the engine once it was the `suricata` user and every
+  reload failed (ThinkPad trial, 2026-12-10: `edr-home-net`'s HOME_NET and the nightly rules never reached the running
+  engine); `+` runs it with every capability. `ExecStop=` (empty): the packaged `suricatasc -c shutdown` needs the
+  command socket, which the kit's `suricata.yaml` does not open, so every stop ended "failed"; systemd's SIGTERM is
+  Suricata's own clean stop. Every `suricata -T` beside the live engine (install, `check.sh`, the rule update) gets its
+  own `-l` directory and `--set unix-command.enabled=no`: a test engine on the live paths removed the running one's socket.
 - The kernel then kills Suricata before mysqld, php-fpm, nginx or the admin's sshd session; Tetragon gets
   `OOMScoreAdjust=700` (§9). `RestartSec=30` stops a failing start becoming a CPU loop (no queue bypass needs 1 s).
 - Limits are starting values for 2 GB: set them after the VM test measures the reload peak, with headroom above it.

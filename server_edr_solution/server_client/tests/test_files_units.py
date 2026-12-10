@@ -254,16 +254,22 @@ class TestUnitFiles(unittest.TestCase):
     def test_suricata_drop_in_follows_the_plan(self):
         s = directives(read("suricata-edr-override.conf"))
         # The bounding set has no CAP_DAC_OVERRIDE, and the package's /etc/suricata is suricata:suricata 0750: the
-        # group is what lets the start read suricata.yaml and ExecStop reach the command socket (first install
-        # with Suricata in the mock: "failed to open /etc/suricata/suricata.yaml: Permission denied").
+        # group is what lets the start read suricata.yaml (first install with Suricata in the mock: "failed to open
+        # /etc/suricata/suricata.yaml: Permission denied").
         self.assertNotIn("CAP_DAC_OVERRIDE", s[("Service", "CapabilityBoundingSet")][0])
         self.assertNotIn("CAP_DAC_READ_SEARCH", s[("Service", "CapabilityBoundingSet")][0])
         self.assertEqual(s[("Service", "SupplementaryGroups")], ["suricata"])
         self.assertNotIn(("Service", "ExecStart"), s)                # the packaged af-packet ExecStart stays
-        # the second line makes /run/suricata at every start: it is on a tmpfs, and without it the command socket
-        # (and so ExecStop) was gone after the first reboot in the mock
+        # the second line makes /run/suricata at every start: it is on a tmpfs, and was gone after the first reboot in the mock
         self.assertEqual(s[("Service", "ExecStartPre")], ["-+/usr/bin/python3 -I /usr/local/lib/edr-agent/edr-home-net --no-reload",
                                                          "+/usr/bin/install -d -o suricata -g suricata -m 2770 /run/suricata"])
+        # The packaged kill -USR2 runs in the bounding set below, which has no CAP_KILL: root could not signal the process
+        # once it was the suricata user, and every reload failed (ThinkPad trial). "+" runs it with every capability.
+        self.assertEqual(s[("Service", "ExecReload")], ["", "+/bin/kill -USR2 $MAINPID"])
+        self.assertNotIn("CAP_KILL", s[("Service", "CapabilityBoundingSet")][0])
+        # the packaged ExecStop (suricatasc) needs a command socket the kit's suricata.yaml does not open: every stop
+        # ended "failed". Reset, so systemd's SIGTERM stops it.
+        self.assertEqual(s[("Service", "ExecStop")], [""])
         self.assertEqual(s[("Service", "AmbientCapabilities")], ["CAP_NET_RAW"])
         # the six were measured in the mock (Suricata 8.0.8, af-packet): one fewer and the start fails at capng_change_id
         self.assertEqual(s[("Service", "CapabilityBoundingSet")], ["CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE CAP_SETUID CAP_SETGID CAP_SETPCAP"])
@@ -475,10 +481,25 @@ class TestOtherFiles(unittest.TestCase):
         self.assertIs(main["alert"]["payload-printable"], False)
         self.assertEqual({list(t)[0] for t in evs[1]["types"]}, {"tls", "ssh", "quic"})
         self.assertNotIn("nfq", d)
+        # no command socket: the drop-in resets the packaged ExecStop (suricatasc) that would need one
+        self.assertNotIn("unix-command", d)
         self.assertEqual(d["include"], ["/etc/suricata/edr-home-net.yaml"])
         self.assertEqual(d["stats"]["interval"], 60)
         self.assertEqual(d["rule-files"], ["suricata.rules", "/etc/suricata/local.rules", "/etc/suricata/edr-dns.rules"])
         self.assertNotRegex(text, r"mpm-algo:\s*hs")
+
+    def test_every_suricata_test_run_has_its_own_log_directory_and_no_socket(self):
+        # a test engine on the live paths removed the running engine's command socket (and wrote root's suricata.log)
+        client = os.path.dirname(FILES)
+        runs = []
+        for rel in ("install.sh", "check.sh", "files/edr-rules-update"):
+            with open(os.path.join(client, rel)) as f:
+                src = f.read().replace("\\\n", " ")
+            found = re.findall(r"suricata -T -c [^\n]*", src)
+            self.assertTrue(found, rel)
+            runs += found
+        for r in runs:
+            self.assertRegex(r, r" -l \S+ .*--set unix-command\.enabled=no", r)
 
     def test_suricata_rule_files(self):
         dis = read("suricata-disable.conf")

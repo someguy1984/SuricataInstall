@@ -74,7 +74,7 @@ run() {
     [[ -s $cand/suricata.rules ]] || { log "suricata-update produced no rules: the old rules stay"; status false "no rules produced" "$(skipped_days)"; exit 1; }
     cp "$CONF" "$cand/suricata.yaml"
     if ! systemd-run --quiet --wait --pipe --collect -p MemoryMax=900M -p Nice=19 -p IOSchedulingClass=idle \
-        /usr/bin/suricata -T -c "$cand/suricata.yaml" -S "$cand/suricata.rules" -l "$cand/log"; then
+        /usr/bin/suricata -T -c "$cand/suricata.yaml" -S "$cand/suricata.rules" -l "$cand/log" --set unix-command.enabled=no; then
         log "the candidate rules failed the test (or were killed at 900 MB): the old rules stay"
         status false "candidate rejected" "$(skipped_days)"
         exit 1
