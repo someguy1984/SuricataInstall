@@ -46,6 +46,11 @@ def cred(uid=0, euid=None):
 EXECUTOR = dict(binary="/proc/self/fd/16", args="--deserialize 193 --log-level info --log-target journal-or-kmsg")
 HELPER_PARENT = dict(parent="/proc/self/fd/16", parent_args="--deserialize 109 --log-level info --log-target journal-or-kmsg")
 READ, WRITE = {"int_arg": 4}, {"int_arg": 2}
+RULES_UPDATE = "/usr/local/lib/edr-agent/files/edr-rules-update"
+CAND = "/var/lib/suricata/rules.candidate.RP9Rf2"
+GDM_WORKER, FUSERMOUNT, PORTAL = "/usr/libexec/gdm-session-worker", "/usr/bin/fusermount3", "/usr/libexec/xdg-document-portal"
+PORTAL_MOUNT = "-o rw,nosuid,nodev,fsname=portal,auto_unmount,subtype=portal -- /run/user/%d/doc"
+RULES_TEST = "-T -c %s/suricata.yaml -S %s/suricata.rules -l %s/log --set unix-command.enabled=no" % (CAND, CAND, CAND)
 
 
 def routine(policy, function, binary, parent, uid=0, real=None, args="", kargs=None, **kw):
@@ -53,6 +58,14 @@ def routine(policy, function, binary, parent, uid=0, real=None, args="", kargs=N
     extra = cred(uid if real is None else real, uid)
     return kprobe(policy, function=function, binary=binary, parent=parent, uid=uid, args=args,
                   kargs=kargs if kargs is not None else [{"int_arg": 0}], extra_process=extra, **kw)
+
+
+def parent_started_as(hit, uid):
+    """The hit with its parent's uid and starting credentials set (Tetragon sends both for the parent too)."""
+    parent = hit["process_kprobe"]["parent"]
+    parent["uid"] = uid
+    parent.update(cred(uid))
+    return hit
 
 
 def pexec(binary="/usr/bin/ls", args="-l", parent="/usr/bin/bash", links=1, inode=True):
@@ -237,6 +250,44 @@ class TestTetragonSource(SrcCase):
             # journalctl being started, by anyone: the agent itself does it
             ("journalctl", routine(st, "security_bprm_check", py, py, uid=997, args="-I /usr/local/lib/edr-agent/edr-agent.py",
                                    kargs=[{"linux_binprm_arg": {"path": "/usr/bin/journalctl"}}])),
+            # the system's daily logrotate coming back from a log owner's uid, and the copy it forks (ThinkPad, 2026-12-11)
+            ("logrotate", routine(pe, "__sys_setresuid", "/usr/sbin/logrotate", args="/etc/logrotate.conf", **HELPER_PARENT)),
+            ("logrotate", routine(pe, "__sys_setuid", "/usr/sbin/logrotate", "/usr/sbin/logrotate", args="/etc/logrotate.conf",
+                                  parent_args="/etc/logrotate.conf")),
+            # the nightly rule update: the script, the tools it runs and the candidate test (ThinkPad, 2026-12-11)
+            ("rules-update", routine(st, "security_file_permission", RULES_UPDATE, args=RULES_UPDATE + " run",
+                                     kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/edr-rules-status.json.new"}}, WRITE],
+                                     **HELPER_PARENT)),
+            ("rules-update", routine(st, "security_file_permission", "/usr/bin/suricata-update", RULES_UPDATE,
+                                     args="/usr/bin/suricata-update --no-reload --no-test --output " + CAND,
+                                     parent_args=RULES_UPDATE + " run",
+                                     kargs=[{"file_arg": {"path": CAND + "/suricata.rules.tmp"}}, WRITE])),
+            ("rules-update", routine(st, "security_file_permission", "/usr/bin/install", RULES_UPDATE,
+                                     args="-m 0640 -g suricata %s/suricata.rules /var/lib/suricata/rules/suricata.rules.new" % CAND,
+                                     parent_args=RULES_UPDATE + " run",
+                                     kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules.new"}}, WRITE])),
+            ("rules-update", routine(st, "security_path_rename", "/usr/bin/mv", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                                     args="-f /var/lib/suricata/rules/suricata.rules.new /var/lib/suricata/rules/suricata.rules",
+                                     kargs=[{"path_arg": {"path": "/var/lib/suricata/rules"}}, {"string_arg": "suricata.rules.new"},
+                                            {"path_arg": {"path": "/var/lib/suricata/rules"}}, {"string_arg": "suricata.rules"}])),
+            ("rules-update", routine(st, "security_path_unlink", "/usr/bin/rm", RULES_UPDATE, args="-rf " + CAND,
+                                     parent_args=RULES_UPDATE + " run",
+                                     kargs=[{"path_arg": {"path": CAND + "/log"}}, {"string_arg": "eve-bulk.json"}])),
+            ("rules-update", routine(st, "security_file_permission", "/usr/bin/suricata", args=RULES_TEST,
+                                     kargs=[{"file_arg": {"path": CAND + "/log/suricata.log"}}, WRITE], **HELPER_PARENT)),
+            # a desktop login: gdm's session worker and fusermount3 for the portal and gvfs (ThinkPad, 2026-12-10/11)
+            ("gdm", parent_started_as(routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/sbin/gdm3"), 0)),
+            ("gdm", parent_started_as(routine(pe, "__sys_setuid", GDM_WORKER, GDM_WORKER), 0)),
+            ("gdm", parent_started_as(routine(sf, "security_file_permission", GDM_WORKER, "/usr/sbin/gdm3", kargs=shadow), 0)),
+            ("fuse-mount", parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000,
+                                                     args=PORTAL_MOUNT % 1000), 1000)),
+            ("fuse-mount", parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, args=PORTAL_MOUNT % 1000), 1000)),
+            ("fuse-mount", parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, "/usr/libexec/gvfsd-fuse", real=1000,
+                                                     args="-o rw,nosuid,nodev,subtype=gvfsd-fuse -- /run/user/1000/gvfs"), 1000)),
+            ("fuse-mount", parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=60578,
+                                                     args="--unmount --quiet --lazy -- /run/user/60578/doc"), 60578)),
+            ("fuse-mount", routine(pe, "__sys_setuid", FUSERMOUNT, FUSERMOUNT, real=60578, args=PORTAL_MOUNT % 60578,
+                                   parent_args=PORTAL_MOUNT % 60578)),
         )
         for name, hit in cases:
             e = self.one(hit)
@@ -288,6 +339,69 @@ class TestTetragonSource(SrcCase):
             routine(st, "security_bprm_check", "/usr/bin/bash", "/usr/bin/bash", kargs=[{"linux_binprm_arg": {"path": "/usr/bin/nft"}}]),
             routine("persistence", "security_file_permission", py, args=inventory, kargs=[{"file_arg": {"path": "/etc/cron.d/x"}}, WRITE], **HELPER_PARENT),
             routine("kernel-tampering", "bpf_check", parent="/usr/lib/systemd/systemd", **EXECUTOR),
+            # logrotate: another config, started by a shell, not root from the start, a forked copy of another run
+            routine(pe, "__sys_setresuid", "/usr/sbin/logrotate", args="/tmp/evil.conf", **HELPER_PARENT),
+            routine(pe, "__sys_setresuid", "/usr/sbin/logrotate", "/usr/bin/bash", args="/etc/logrotate.conf"),
+            routine(pe, "__sys_setresuid", "/usr/sbin/logrotate", real=1000, args="/etc/logrotate.conf", **HELPER_PARENT),
+            routine(pe, "__sys_setuid", "/usr/sbin/logrotate", "/usr/sbin/logrotate", args="/etc/logrotate.conf",
+                    parent_args="-f /tmp/x.conf"),
+            routine(pe, "__sys_setresuid", "/tmp/logrotate", args="/etc/logrotate.conf", **HELPER_PARENT),
+            routine(pe, "__sys_setresuid", "/usr/sbin/logrotate", args="/etc/logrotate.conf", parent="/proc/self/fd/3",
+                    parent_args="payload"),
+            # the rule update's tools writing outside the rules, or a lookalike of the script or the test
+            routine(st, "security_file_permission", "/usr/bin/cp", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/etc/suricata/suricata.yaml"}}, WRITE]),
+            routine(st, "security_file_permission", "/usr/bin/cp", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/../../edr-agent/policy.json"}}, WRITE]),
+            routine(st, "security_path_rename", "/usr/bin/mv", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"path_arg": {"path": "/tmp"}}, {"string_arg": "x.rules"},
+                           {"path_arg": {"path": "/var/lib/suricata/rules"}}, {"string_arg": "suricata.rules"}]),
+            routine(st, "security_file_permission", "/usr/bin/cp", RULES_UPDATE, parent_args=RULES_UPDATE + " run"),   # no path at all
+            routine(st, "security_file_permission", "/usr/bin/python3", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules"}}, WRITE]),       # not one of its tools
+            routine(st, "security_file_permission", "/usr/bin/cp", "/usr/bin/bash", parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules"}}, WRITE]),
+            routine(st, "security_file_permission", "/usr/bin/cp", RULES_UPDATE, parent_args=RULES_UPDATE + " evil",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules"}}, WRITE]),
+            routine(st, "security_file_permission", "/usr/bin/cp", RULES_UPDATE, real=1000, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules"}}, WRITE]),
+            routine(st, "security_file_permission", RULES_UPDATE, "/usr/bin/bash", args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/suricata.rules"}}, WRITE]),
+            routine(st, "security_file_permission", "/usr/bin/suricata", "/usr/bin/bash", args=RULES_TEST,
+                    kargs=[{"file_arg": {"path": CAND + "/log/suricata.log"}}, WRITE]),
+            routine(st, "security_file_permission", "/usr/bin/suricata", args=RULES_TEST.replace("-T ", "-T -r /tmp/x.pcap "),
+                    kargs=[{"file_arg": {"path": CAND + "/log/suricata.log"}}, WRITE], **HELPER_PARENT),
+            routine("persistence", "security_file_permission", "/usr/bin/cp", RULES_UPDATE, parent_args=RULES_UPDATE + " run",
+                    kargs=[{"file_arg": {"path": "/var/lib/suricata/rules/x"}}, WRITE]),          # only stack-tamper is relaxed
+            # gdm's worker: another parent, a parent not started as root, arguments, not root itself, a write
+            parent_started_as(routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/bin/bash"), 0),
+            parent_started_as(routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/sbin/gdm3"), 1000),
+            routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/sbin/gdm3"),                   # parent's credentials not sent
+            parent_started_as(routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/sbin/gdm3", args="--x"), 0),
+            parent_started_as(routine(pe, "__sys_setreuid", GDM_WORKER, "/usr/sbin/gdm3", real=1000), 0),
+            parent_started_as(routine(pe, "__sys_setreuid", "/tmp/gdm-session-worker", "/usr/sbin/gdm3"), 0),
+            parent_started_as(routine(sf, "security_file_permission", GDM_WORKER, "/usr/sbin/gdm3",
+                                      kargs=[{"file_arg": {"path": "/etc/shadow"}}, WRITE]), 0),
+            parent_started_as(routine(sf, "security_file_permission", GDM_WORKER, "/usr/sbin/gdm3",
+                                      kargs=[{"file_arg": {"path": "/root/.ssh/id_ed25519"}}, READ]), 0),
+            parent_started_as(routine("kernel-tampering", "bpf_check", GDM_WORKER, "/usr/sbin/gdm3"), 0),
+            # fusermount3: another user's mount, another place, a person's portal for someone else, a shell as the parent
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000, args=PORTAL_MOUNT % 1001), 1000),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000, args=PORTAL_MOUNT % 1000), 1001),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000,
+                                      args="-o rw -- /run/user/1000/doc/../../../etc"), 1000),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000, args="-o rw -- /mnt/x"), 1000),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000,
+                                      args="-o rw,allow_other;id -- /run/user/1000/doc"), 1000),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=33, args=PORTAL_MOUNT % 33), 33),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=61184, args=PORTAL_MOUNT % 61184), 61184),
+            parent_started_as(routine(pe, "__sys_setfsuid", FUSERMOUNT, "/usr/bin/bash", real=1000, args=PORTAL_MOUNT % 1000), 1000),
+            routine(pe, "__sys_setfsuid", FUSERMOUNT, PORTAL, real=1000, args=PORTAL_MOUNT % 1000),   # parent's credentials not sent
+            routine(pe, "__sys_setuid", FUSERMOUNT, FUSERMOUNT, real=1000, args=PORTAL_MOUNT % 1000, parent_args="-o x -- /mnt/x"),
+            parent_started_as(routine(pe, "__sys_setfsuid", "/tmp/fusermount3", PORTAL, real=1000, args=PORTAL_MOUNT % 1000), 1000),
+            parent_started_as(routine(pe, "security_task_fix_setuid", FUSERMOUNT, PORTAL, real=1000, args=PORTAL_MOUNT % 1000), 1000),
+            # the portal itself switching to root: left alone until a raw record says why (ThinkPad, 2026-12-10)
+            parent_started_as(routine(pe, "__sys_setuid", PORTAL, PORTAL, real=1000), 1000),
         )
         for hit in cases:
             e = self.one(hit)

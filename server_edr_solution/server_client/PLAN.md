@@ -1112,7 +1112,13 @@ agent **copies, never imports** it, and the original stays untouched.
   by Tetragon as `/proc/self/fd/N --deserialize …`), `root-fsuid` (a program started as root setting its filesystem
   uid to 0: ncurses does it in every terminal program), `journalctl` (its start; a `--vacuum` is reported HIGH from
   the exec event's arguments) and `kit-helper` (the root helpers reading the files they report on and writing the
-  kit's own, and the logrotate `edr-diskguard` runs). Every entry asks for the program, what started it and the
+  kit's own, and the logrotate `edr-diskguard` runs), `logrotate` (the system's `logrotate /etc/logrotate.conf` under
+  systemd, and the copy it forks, coming back to root after rotating a log as its owner) and `rules-update` (the
+  nightly `edr-rules-update` script, the tools it runs and its `suricata -T` candidate test, each path inside
+  `/var/lib/suricata/rules` or a `rules.candidate.XXXXXX` directory), `gdm` (gdm's session worker, started as root
+  by gdm, switching to the user it logs in and reading `/etc/shadow`) and `fuse-mount` (setuid `fusermount3`
+  mounting or unmounting `/run/user/<uid>/doc` or `gvfs` for that uid, a person's or a systemd greeter user's
+  (60578 to 60705), run by that user's document portal or gvfs, or the copy it forks). Every entry asks for the program, what started it and the
   uids it was started with (`enable-process-cred`); none goes by a name alone. Nothing is expected from a web
   server's tree, a `[sites] web_users` account, a killed process or a binary with no file behind it. sudo and ssh
   logins are still reported by the journal source (`auth.sudo`, `ssh.login`).

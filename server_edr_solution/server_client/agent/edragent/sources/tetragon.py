@@ -67,6 +67,31 @@ _VACUUM = re.compile(r"(^|\s)--vacuum-(size|time|files)\b")
 _LOGROTATE = "/usr/sbin/logrotate"
 _DISKGUARD_ARGS = "-I /usr/local/lib/edr-agent/edr-diskguard"
 _DISKGUARD_LOGROTATE = "-s /var/lib/edr-diskguard/logrotate.state "
+_SYSTEM_LOGROTATE_ARGS = "/etc/logrotate.conf"                # logrotate.service's ExecStart
+_LOGROTATE_CALLS = _UID_CALLS + ("security_task_fix_setuid",)
+# The daily rule update (files/edr-rules-update, run as root by edr-rules-update.service): the script, the tools it
+# runs, and the `suricata -T` it runs on the candidate through systemd-run. Every path they touch must be the rules
+# directory or a candidate directory, the only places the script writes.
+_RULES_UPDATE = "/usr/local/lib/edr-agent/files/edr-rules-update"
+_RULES_UPDATE_ARGS = re.compile(r"^/usr/local/lib/edr-agent/files/edr-rules-update (guard|run|apply)\Z")
+_RULES_UPDATE_TOOLS = ("/usr/bin/suricata-update", "/usr/bin/cp", "/usr/bin/install", "/usr/bin/mv", "/usr/bin/sort",
+                       "/usr/bin/rm", "/usr/bin/chmod", "/usr/bin/chgrp", "/usr/bin/mkdir", "/usr/bin/mktemp",
+                       "/usr/bin/grep", "/usr/bin/cat")
+_RULES_CANDIDATE = r"/var/lib/suricata/rules\.candidate\.[A-Za-z0-9]{6}"
+_RULES_UPDATE_PATH = re.compile(r"^/var/lib/suricata/(rules|rules\.candidate\.[A-Za-z0-9]{6})(/.*)?\Z")
+_RULES_TEST_ARGS = re.compile(r"^-T -c (%s)/suricata\.yaml -S \1/suricata\.rules -l \1/log --set unix-command\.enabled=no\Z"
+                              % _RULES_CANDIDATE)
+# The desktop login: gdm (gdm3 on Debian and Ubuntu) runs a session worker per login, as root, which authenticates
+# (reads /etc/shadow) and switches to the user it starts the session for.
+_GDM = ("/usr/sbin/gdm3", "/usr/sbin/gdm")
+_GDM_WORKER = "/usr/libexec/gdm-session-worker"
+# fusermount3 is setuid root: the user's document portal and gvfs run it to mount and unmount their FUSE file
+# systems under /run/user/<their uid>, and with auto_unmount it forks a copy of itself that waits to unmount.
+_FUSERMOUNT = "/usr/bin/fusermount3"
+_FUSE_CLIENTS = ("/usr/libexec/xdg-document-portal", "/usr/libexec/gvfsd-fuse")
+_FUSE_ARGS = re.compile(r"^(-o [A-Za-z0-9_=,.-]+|--unmount --quiet --lazy) -- /run/user/([1-9]\d{0,9})/(doc|gvfs)\Z")
+_FUSE_CALLS = _UID_CALLS + ("__sys_setfsuid",)
+_GREETER_UIDS = range(60578, 60706)                           # systemd's dynamic greeter users (gdm's login screen)
 _WEB_BINARY = re.compile(r"nginx|php-fpm|php\d")               # as the hub's in_web_tree: never expected
 _LOGIN_UIDS = range(1000, 60000)                              # accounts of people; a system account has no use for sudo
 _COMPILED_VIEW = re.compile(r"^([0-9a-f]{32}|[0-9a-f]{40})\.php\Z")
@@ -237,6 +262,14 @@ def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
       journalctl  journalctl being started. A --vacuum is reported from its exec event (to_events).
       kit-helper  the kit's root helpers reading the files they report on and writing the kit's own files, and
                   the logrotate that edr-diskguard runs coming back from the log owner's uid.
+      logrotate   the system's daily logrotate (logrotate.service) coming back to root after rotating a log
+                  as its owner (a `su` line), and the copy of itself it forks to do so.
+      rules-update  the daily rule update writing the rules and its candidate directories (edr-rules-update).
+      gdm         gdm's session worker, started as root by gdm, switching to the user it logs in and reading
+                  /etc/shadow to check their password.
+      fuse-mount  fusermount3 (setuid root) mounting or unmounting /run/user/<uid>/doc or gvfs for that user:
+                  run by the user's own document portal or gvfs, or the copy it forks to unmount later. The
+                  user is a person's account or the login screen's greeter.
     """
     binary, pbin = str(proc.get("binary", "")), str(parent.get("binary", ""))
     args = " ".join(str(proc.get("arguments", "")).split())
@@ -251,8 +284,12 @@ def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
     if policy == "privilege-escalation":
         if binary in _SUDO and function in _UID_CALLS and (real == 0 or real in _LOGIN_UIDS):
             return "sudo"
+        if function in _FUSE_CALLS and _fuse_mount(binary, args, real, pbin, pargs, parent, web_uids):
+            return "fuse-mount"
         if not root:
             return None
+        if function in _UID_CALLS and _gdm_worker(binary, args, pbin, pargs, parent):
+            return "gdm"
         if binary in _SSHD and pbin in _SSHD:
             return "sshd"
         if binary in _CRON and pbin in _CRON and function in _UID_CALLS:
@@ -262,6 +299,9 @@ def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
         if (function == "security_task_fix_setuid" and binary == _LOGROTATE and args.startswith(_DISKGUARD_LOGROTATE)
                 and _HELPER_PYTHON.match(pbin) and pargs == _DISKGUARD_ARGS):
             return "kit-helper"
+        if (function in _LOGROTATE_CALLS and binary == _LOGROTATE and args == _SYSTEM_LOGROTATE_ARGS
+                and (_from_systemd(pbin, pargs) or (pbin == _LOGROTATE and pargs == _SYSTEM_LOGROTATE_ARGS))):
+            return "logrotate"
         if function == "__sys_setfsuid":
             return "root-fsuid"
     elif policy == "sensitive-files":
@@ -274,6 +314,8 @@ def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
             return "sshd"
         if _is_executor(binary, args) and _from_systemd(pbin, pargs) and path == "/etc/shadow":
             return "systemd"
+        if path == "/etc/shadow" and _gdm_worker(binary, args, pbin, pargs, parent):
+            return "gdm"
         if helper:
             return "kit-helper"
     elif policy == "stack-tamper":
@@ -281,7 +323,49 @@ def expected_caller(policy, function, proc, parent, kargs, web_uids=()):
             return "journalctl" if _first_path(kargs) in _JOURNALCTL else None
         if helper:
             return "kit-helper"
+        if root and _rules_update(binary, args, pbin, pargs) and _only_rules_paths(kargs):
+            return "rules-update"
     return None
+
+
+def _gdm_worker(binary, args, pbin, pargs, parent):
+    """gdm's session worker (no arguments), started as root by gdm or forked by a worker; the process itself was
+    started as root (the caller checks)."""
+    return (binary == _GDM_WORKER and args == "" and _started_as_root(parent)
+            and (pbin in _GDM or (pbin == _GDM_WORKER and pargs == "")))
+
+
+def _fuse_mount(binary, args, real, pbin, pargs, parent, web_uids):
+    """fusermount3 mounting or unmounting /run/user/<uid>/doc or gvfs for that uid, a person's or the greeter's.
+    Tetragon gives fusermount3's starting real uid as that user's or, at times, as 0. Its parent is that user's
+    document portal or gvfs (started as that user), or the copy of fusermount3 with the same arguments."""
+    m = _FUSE_ARGS.match(args) if binary == _FUSERMOUNT else None
+    if not m:
+        return False
+    owner = int(m.group(2))
+    if not (owner in _LOGIN_UIDS or owner in _GREETER_UIDS) or owner in web_uids or real not in (0, owner):
+        return False
+    if pbin in _FUSE_CLIENTS:
+        cred = parent.get("process_credentials")
+        return (isinstance(cred, dict) and _id(parent, "uid") == owner
+                and all(_id(cred, k) == owner for k in ("uid", "euid", "suid", "fsuid")))
+    return pbin == _FUSERMOUNT and pargs == args
+
+
+def _rules_update(binary, args, pbin, pargs):
+    """The rule update's script under systemd, a tool the script runs, or the candidate test systemd-run starts."""
+    if binary == _RULES_UPDATE:
+        return bool(_RULES_UPDATE_ARGS.match(args)) and _from_systemd(pbin, pargs)
+    if binary in _RULES_UPDATE_TOOLS:
+        return pbin == _RULES_UPDATE and bool(_RULES_UPDATE_ARGS.match(pargs))
+    return binary == "/usr/bin/suricata" and bool(_RULES_TEST_ARGS.match(args)) and _from_systemd(pbin, pargs)
+
+
+def _only_rules_paths(kargs):
+    """Every path in the hit is the rules directory or a candidate directory, and there is at least one."""
+    paths = [val["path"] for arg in kargs or [] if isinstance(arg, dict)
+             for val in arg.values() if isinstance(val, dict) and isinstance(val.get("path"), str)]
+    return bool(paths) and all(_RULES_UPDATE_PATH.match(p) and ".." not in p.split("/") for p in paths)
 
 
 def _fileless_path(binary):
